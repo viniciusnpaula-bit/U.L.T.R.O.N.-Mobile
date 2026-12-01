@@ -43,10 +43,13 @@ class SmartIslandV22CrestTest {
 
         val dusk = IslandDesignTokens.resolveThemePalette("DUSK", "ULTRON")
         assertEquals(IslandDesignTokens.DUSK_SURFACE, dusk.surfaceColor)
+        assertEquals(IslandDesignTokens.DUSK_ACCENT, dusk.primaryAccent)
         assertTrue(IslandDesignTokens.relativeLuminance(dusk.primaryAccent) >= 0.27f)
 
         val dracula = IslandDesignTokens.resolveThemePalette("DRACULA", "ULTRON")
         assertEquals(IslandDesignTokens.DRACULA_SURFACE, dracula.surfaceColor)
+        assertEquals(IslandDesignTokens.DRACULA_ACCENT, dracula.primaryAccent)
+        assertEquals(IslandDesignTokens.DRACULA_SECONDARY, dracula.secondaryAccent)
 
         val everforest = IslandDesignTokens.resolveThemePalette("EVERFOREST", "ULTRON")
         assertEquals(IslandDesignTokens.EVERFOREST_SURFACE, everforest.surfaceColor)
@@ -235,5 +238,25 @@ class SmartIslandV22CrestTest {
         assertFalse(parsed.tools.quickPanelEnabled)
         assertFalse(parsed.tools.lyricsEnabled)
         assertTrue(parsed.tools.clipboardShelfEnabled)
+    }
+
+    @Test
+    fun `formatCompactChargingTitle avoids duplicating percentage when LED matrix is visible`() {
+        assertEquals(
+            "Turbo 25W",
+            IslandDesignTokens.formatCompactChargingTitle(batteryPct = 66, watts = 25.0f, ledMatrixEnabled = true),
+        )
+        assertEquals(
+            "10W",
+            IslandDesignTokens.formatCompactChargingTitle(batteryPct = 66, watts = 10.2f, ledMatrixEnabled = true),
+        )
+        assertEquals(
+            "Carregando",
+            IslandDesignTokens.formatCompactChargingTitle(batteryPct = 66, watts = 0.2f, ledMatrixEnabled = true),
+        )
+        assertEquals(
+            "Carregando 66%",
+            IslandDesignTokens.formatCompactChargingTitle(batteryPct = 66, watts = 25.0f, ledMatrixEnabled = false),
+        )
     }
 }

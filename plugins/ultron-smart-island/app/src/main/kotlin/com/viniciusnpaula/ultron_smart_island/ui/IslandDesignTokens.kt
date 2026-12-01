@@ -19,16 +19,23 @@ object IslandDesignTokens {
     const val OBSIDIAN_ALPHA_DEFAULT: Float = 0.94f
 
     const val DUSK_SURFACE: Int = 0xFF14161F.toInt()
-    const val DUSK_ACCENT: Int = 0xFF818CF8.toInt()
+    const val DUSK_ACCENT: Int = 0xFF60A5FA.toInt()
     const val DUSK_SECONDARY: Int = 0xFF38BDF8.toInt()
 
     const val DRACULA_SURFACE: Int = 0xFF1E1F29.toInt()
-    const val DRACULA_ACCENT: Int = 0xFFBD93F9.toInt()
-    const val DRACULA_SECONDARY: Int = 0xFFFF79C6.toInt()
+    const val DRACULA_ACCENT: Int = 0xFFFF5555.toInt()
+    const val DRACULA_SECONDARY: Int = 0xFF8BE9FD.toInt()
 
     const val EVERFOREST_SURFACE: Int = 0xFF1E2326.toInt()
     const val EVERFOREST_ACCENT: Int = 0xFFA7C080.toInt()
     const val EVERFOREST_SECONDARY: Int = 0xFFE69875.toInt()
+
+    const val TILE_SURFACE: Int = 0xFF15171C.toInt()
+    const val TILE_SURFACE_ELEVATED: Int = 0xFF1E2028.toInt()
+    const val TILE_BORDER_SUBTLE: Int = 0x18FFFFFF
+    const val TEXT_PRIMARY: Int = 0xFFF5F5F7.toInt()
+    const val TEXT_SECONDARY: Int = 0xFF9898A6.toInt()
+    const val TEXT_MUTED: Int = 0xFF727280.toInt()
 
     const val AMBIENT_GLOW_ALPHA_MIN: Float = 0.15f
     const val AMBIENT_GLOW_ALPHA_MAX: Float = 0.24f
@@ -112,6 +119,25 @@ object IslandDesignTokens {
             context.getColor(android.R.color.system_accent1_400)
         } catch (_: Throwable) {
             null
+        }
+    }
+
+    /**
+     * Formata o título compacto de carregamento sem duplicar o percentual quando a matriz LED já o exibe.
+     */
+    fun formatCompactChargingTitle(
+        batteryPct: Int,
+        watts: Float,
+        ledMatrixEnabled: Boolean,
+    ): String {
+        if (!ledMatrixEnabled) {
+            return "Carregando $batteryPct%"
+        }
+        val roundedWatts = watts.roundToInt()
+        return when {
+            watts >= 15f -> "Turbo ${roundedWatts}W"
+            watts >= 1f -> "${roundedWatts}W"
+            else -> "Carregando"
         }
     }
 

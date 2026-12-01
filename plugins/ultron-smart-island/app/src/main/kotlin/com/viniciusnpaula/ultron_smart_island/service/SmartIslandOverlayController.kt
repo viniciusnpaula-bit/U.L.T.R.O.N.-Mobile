@@ -1260,9 +1260,12 @@ class SmartIslandOverlayController(
             config.layout.widthDp
         }
 
+        val screenW = context.resources.displayMetrics.widthPixels
+        val expandedWidthPx = minOf(dp(340), (screenW - dp(24)).coerceAtLeast(dp(260)))
+
         val widthPx = when {
             microBubble -> dp(38)
-            expanded || inlineReplyMode -> dp(328)
+            expanded || inlineReplyMode -> expandedWidthPx
             else -> dp(baseCompactWidth.coerceIn(112, 290))
         }
 
@@ -1338,6 +1341,14 @@ class SmartIslandOverlayController(
         val charging = snapshot.charging
         val activeTimer = snapshot.timer
 
+        val showChargingMiniForTitle = charging != null &&
+            (charging.mode == PowerAlertMode.CHARGING ||
+                charging.mode == PowerAlertMode.LOW_BATTERY ||
+                charging.mode == PowerAlertMode.POWER_SAVER) &&
+            (primaryKind == ActivityKind.NONE ||
+                (primaryKind == ActivityKind.NOTIFICATION && activeNotif == null && activeSysEvent != null))
+        val showLedNow = !expanded && showChargingMiniForTitle && config.appearance.ledMatrixStandbyEnabled
+
         val rawTitle = when {
             hardStopping -> "Interrompido"
             expanded && quickPanelMode -> "Painel de Controles"
@@ -1351,9 +1362,13 @@ class SmartIslandOverlayController(
                 "${activeTimer.label} · ${IslandTimerEngine.formatRemaining(activeTimer.effectiveRemainingMs())}"
             primaryKind == ActivityKind.MEDIA -> snapshot.media?.title ?: "Mídia"
             charging != null && charging.mode == PowerAlertMode.CHARGING ->
-                "Carregando ${charging.batteryPct}%"
+                IslandDesignTokens.formatCompactChargingTitle(
+                    batteryPct = charging.batteryPct,
+                    watts = charging.watts,
+                    ledMatrixEnabled = showLedNow,
+                )
             charging != null && charging.mode == PowerAlertMode.LOW_BATTERY ->
-                "Bateria ${charging.batteryPct}%"
+                if (showLedNow) "Bateria baixa" else "Bateria ${charging.batteryPct}%"
             else -> snapshot.coreState.title
         }
         val rawSubtitle = when {
@@ -1585,8 +1600,8 @@ class SmartIslandOverlayController(
             return
         }
 
-        val vertPad = dp(if (isNotch) 8 else 6)
-        val horizPad = dp(if (expanded) 14 else 11)
+        val vertPad = dp(if (isNotch) 8 else if (expanded) 14 else 6)
+        val horizPad = dp(if (expanded) 16 else 12)
         container.minimumHeight = dp(config.layout.heightDp)
         container.setPadding(
             horizPad,
@@ -1878,27 +1893,41 @@ class SmartIslandOverlayController(
             row.removeAllViews()
             if (expanded && !inlineReplyMode && !lockDecision.hideActions) {
                 row.visibility = View.VISIBLE
+                row.orientation = LinearLayout.HORIZONTAL
+                row.gravity = Gravity.CENTER_VERTICAL
                 if (quickPanelMode) {
-                    row.addView(buildPillActionButton("Apps", Color.parseColor("#24242C")) {
+                    row.addView(buildPillActionButton("Atalhos de apps", IslandDesignTokens.TILE_SURFACE_ELEVATED) {
                         quickPanelMode = false
                         launcherMode = true
                         refreshLayoutAndRender()
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
                     })
-                    row.addView(buildPillActionButton("Fechar", Color.parseColor("#18181D")) {
+                    row.addView(buildPillActionButton("Fechar", IslandDesignTokens.TILE_SURFACE) {
                         quickPanelMode = false
                         expanded = false
                         refreshLayoutAndRender()
-                    }.withStartMargin(6))
-                } else if (launcherMode) {
-                    row.addView(buildPillActionButton("Histórico", Color.parseColor("#24242C")) {
-                        openPluginTab("tools")
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                            marginStart = dp(8)
+                        }
                     })
-                    row.addView(buildPillActionButton("Voltar", Color.parseColor("#18181D")) {
+                } else if (launcherMode) {
+                    row.addView(buildPillActionButton("Histórico", IslandDesignTokens.TILE_SURFACE_ELEVATED) {
+                        openPluginTab("tools")
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
+                    })
+                    row.addView(buildPillActionButton("Voltar", IslandDesignTokens.TILE_SURFACE) {
                         launcherMode = false
                         refreshLayoutAndRender()
-                    }.withStartMargin(6))
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                            marginStart = dp(8)
+                        }
+                    })
                 } else {
-                    populateExpandedActions(row, snapshot, primaryKind)
+                    populateExpandedActions(row, snapshot, primaryKind, accentColor)
                 }
             } else {
                 row.visibility = View.GONE
@@ -1951,35 +1980,83 @@ class SmartIslandOverlayController(
         if (packages.isEmpty()) {
             box.addView(TextView(context).apply {
                 text = "Escolha seus favoritos na aba Ajustes."
-                setTextColor(Color.parseColor("#9C9CA8"))
+                setTextColor(IslandDesignTokens.TEXT_SECONDARY)
                 textSize = 11.5f
             })
             return
         }
 
-        val chunked = packages.chunked(3)
+        val chunked = packages.chunked(4)
         for ((rowIdx, group) in chunked.withIndex()) {
             val line = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
-                if (rowIdx > 0) setPadding(0, dp(6), 0, 0)
+                if (rowIdx > 0) setPadding(0, dp(8), 0, 0)
             }
-            for ((colIdx, pkg) in group.withIndex()) {
+            for (colIdx in 0 until 4) {
+                if (colIdx >= group.size) {
+                    line.addView(View(context).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, dp(1), 1f).apply {
+                            if (colIdx > 0) marginStart = dp(8)
+                        }
+                    })
+                    continue
+                }
+                val pkg = group[colIdx]
                 val label = resolveAppShortLabel(pkg)
-                val btn = buildPillActionButton(label, Color.parseColor("#1E1E26")) {
-                    launchAppPackage(pkg)
-                }.apply {
+                val tile = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    setPadding(dp(4), dp(8), dp(4), dp(8))
                     layoutParams = LinearLayout.LayoutParams(
                         0,
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                         1f,
                     ).apply {
-                        if (colIdx > 0) marginStart = dp(6)
+                        if (colIdx > 0) marginStart = dp(8)
                     }
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(12).toFloat()
+                        setColor(IslandDesignTokens.TILE_SURFACE)
+                        setStroke(dp(1), IslandDesignTokens.TILE_BORDER_SUBTLE)
+                    }
+                    setOnClickListener {
+                        it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        launchAppPackage(pkg)
+                    }
+                }
+                attachPressFeedback(tile)
+
+                val iconView = ImageView(context).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    applyCircularOutline(this, dp(8).toFloat())
+                }
+                val cached = AppIconCache.getCachedBitmap(pkg)
+                if (cached != null) {
+                    iconView.setImageBitmap(cached)
+                } else {
+                    iconView.setImageResource(R.drawable.ic_island_apps)
+                    iconView.imageTintList = ColorStateList.valueOf(IslandDesignTokens.TEXT_SECONDARY)
+                    AppIconCache.loadBitmapAsync(context, pkg, 64) { bmp ->
+                        if (bmp != null) {
+                            iconView.imageTintList = null
+                            iconView.setImageBitmap(bmp)
+                        }
+                    }
+                }
+
+                val nameTv = TextView(context).apply {
+                    text = label
+                    setTextColor(IslandDesignTokens.TEXT_PRIMARY)
+                    textSize = 10f
                     gravity = Gravity.CENTER
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, dp(5), 0, 0)
                 }
-                line.addView(btn)
+                tile.addView(iconView)
+                tile.addView(nameTv)
+                line.addView(tile)
             }
             box.addView(line)
         }
@@ -2014,119 +2091,139 @@ class SmartIslandOverlayController(
     private fun populateQuickPanel(box: LinearLayout, accentColor: Int) {
         val status = CrestQuickPanelHelper.readSnapshot(context)
 
-        // Linha 1: Conectividade & Modos
+        // Bloco 1: Grid 2x3 de controles rápidos com ícones vetoriais e estado claro
         val row1 = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
         }
-        val activeBg = IslandDesignTokens.withAlphaFraction(accentColor, 0.34f)
-        val idleBg = Color.parseColor("#1E1E26")
-
-        row1.addView(buildPillActionButton(
-            if (status.wifiConnected) "Wi-Fi ✓" else "Wi-Fi",
-            if (status.wifiConnected) activeBg else idleBg,
-        ) {
-            CrestQuickPanelHelper.openWifiPanel(context)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            gravity = Gravity.CENTER
-            maxLines = 1
-        })
-        row1.addView(buildPillActionButton(
-            if (status.bluetoothEnabled) "BT (${status.bondedBtCount})" else "BT Off",
-            if (status.bluetoothEnabled) activeBg else idleBg,
-        ) {
-            CrestQuickPanelHelper.openBluetoothSettings(context)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(6)
-            }
-            gravity = Gravity.CENTER
-            maxLines = 1
-        })
-        row1.addView(buildPillActionButton(
-            if (status.dndEnabled) "DND On" else "DND",
-            if (status.dndEnabled) activeBg else idleBg,
-        ) {
-            CrestQuickPanelHelper.toggleOrOpenDnd(context)
-            refreshLayoutAndRender()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(6)
-            }
-            gravity = Gravity.CENTER
-            maxLines = 1
-        })
+        row1.addView(
+            buildQuickControlTile(
+                iconRes = R.drawable.ic_island_wifi,
+                title = "Wi-Fi",
+                statusText = if (status.wifiConnected) "Conectado" else "Ajustes",
+                active = status.wifiConnected,
+                accentColor = accentColor,
+                startMarginDp = 0,
+            ) {
+                CrestQuickPanelHelper.openWifiPanel(context)
+            },
+        )
+        row1.addView(
+            buildQuickControlTile(
+                iconRes = R.drawable.ic_island_bluetooth,
+                title = "Bluetooth",
+                statusText = if (status.bluetoothEnabled) "${status.bondedBtCount} pareados" else "Desligado",
+                active = status.bluetoothEnabled,
+                accentColor = accentColor,
+                startMarginDp = 8,
+            ) {
+                CrestQuickPanelHelper.openBluetoothSettings(context)
+            },
+        )
+        row1.addView(
+            buildQuickControlTile(
+                iconRes = R.drawable.ic_island_dnd,
+                title = "Não Perturbe",
+                statusText = if (status.dndEnabled) "Ativo" else "Inativo",
+                active = status.dndEnabled,
+                accentColor = accentColor,
+                startMarginDp = 8,
+            ) {
+                CrestQuickPanelHelper.toggleOrOpenDnd(context)
+                refreshLayoutAndRender()
+            },
+        )
         box.addView(row1)
 
-        val row1b = LinearLayout(context).apply {
+        val row2 = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(6), 0, 0)
-        }
-        row1b.addView(buildPillActionButton(
-            if (status.airplaneModeOn) "Avião On" else "Avião",
-            if (status.airplaneModeOn) activeBg else idleBg,
-        ) {
-            CrestQuickPanelHelper.openAirplaneSettings(context)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            gravity = Gravity.CENTER
-            maxLines = 1
-        })
-        row1b.addView(buildPillActionButton(
-            if (status.nightModeOn) "Noturno On" else "Noturno",
-            if (status.nightModeOn) activeBg else idleBg,
-        ) {
-            CrestQuickPanelHelper.openNightDisplaySettings(context)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(6)
-            }
-            gravity = Gravity.CENTER
-            maxLines = 1
-        })
-        row1b.addView(buildPillActionButton(
-            if (config.gestures.slideBlocked) "Destravar" else "Travar",
-            if (config.gestures.slideBlocked) activeBg else idleBg,
-        ) {
-            val nextLocked = !config.gestures.slideBlocked
-            val updated = config.copy(gestures = config.gestures.copy(slideBlocked = nextLocked))
-            config = updated
-            SmartIslandConfigStore.save(context, updated)
-            refreshLayoutAndRender()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(6)
-            }
-            gravity = Gravity.CENTER
-            maxLines = 1
-        })
-        box.addView(row1b)
-
-        // Linha 2: Volume de Mídia + Brilho
-        val volRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(8), 0, 0)
         }
-        val volLabel = TextView(context).apply {
-            text = "Vol ${status.mediaVolumePct}%"
-            setTextColor(Color.parseColor("#B3F5F5F7"))
-            textSize = 10.5f
+        row2.addView(
+            buildQuickControlTile(
+                iconRes = R.drawable.ic_island_airplane,
+                title = "Modo Avião",
+                statusText = if (status.airplaneModeOn) "Ativo" else "Inativo",
+                active = status.airplaneModeOn,
+                accentColor = accentColor,
+                startMarginDp = 0,
+            ) {
+                CrestQuickPanelHelper.openAirplaneSettings(context)
+            },
+        )
+        row2.addView(
+            buildQuickControlTile(
+                iconRes = R.drawable.ic_island_night,
+                title = "Luz Noturna",
+                statusText = if (status.nightModeOn) "Ativa" else "Inativa",
+                active = status.nightModeOn,
+                accentColor = accentColor,
+                startMarginDp = 8,
+            ) {
+                CrestQuickPanelHelper.openNightDisplaySettings(context)
+            },
+        )
+        row2.addView(
+            buildQuickControlTile(
+                iconRes = R.drawable.ic_island_lock,
+                title = "Deslize",
+                statusText = if (config.gestures.slideBlocked) "Travado" else "Livre",
+                active = config.gestures.slideBlocked,
+                accentColor = accentColor,
+                startMarginDp = 8,
+            ) {
+                val nextLocked = !config.gestures.slideBlocked
+                val updated = config.copy(gestures = config.gestures.copy(slideBlocked = nextLocked))
+                config = updated
+                SmartIslandConfigStore.save(context, updated)
+                refreshLayoutAndRender()
+            },
+        )
+        box.addView(row2)
+
+        // Bloco 2: Cápsula de Volume de Mídia (largura total)
+        val volCapsule = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), 0, dp(12), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(44),
+            ).apply {
+                topMargin = dp(8)
+            }
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(IslandDesignTokens.TILE_SURFACE)
+                setStroke(dp(1), IslandDesignTokens.TILE_BORDER_SUBTLE)
+            }
+        }
+        val volIcon = ImageView(context).apply {
+            setImageResource(R.drawable.ic_island_volume)
+            imageTintList = ColorStateList.valueOf(IslandDesignTokens.TEXT_SECONDARY)
+            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16))
+        }
+        val volValueTv = TextView(context).apply {
+            text = "${status.mediaVolumePct}%"
+            setTextColor(IslandDesignTokens.TEXT_PRIMARY)
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
             fontFeatureSettings = "tnum"
-            layoutParams = LinearLayout.LayoutParams(dp(56), LinearLayout.LayoutParams.WRAP_CONTENT)
+            gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(dp(38), LinearLayout.LayoutParams.WRAP_CONTENT)
         }
         val volSeek = SeekBar(context).apply {
             max = 100
             progress = status.mediaVolumePct
             progressTintList = ColorStateList.valueOf(accentColor)
-            thumbTintList = ColorStateList.valueOf(accentColor)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            thumbTintList = ColorStateList.valueOf(IslandDesignTokens.TEXT_PRIMARY)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(6)
+                marginEnd = dp(4)
+            }
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                     if (fromUser) {
-                        volLabel.text = "Vol $progress%"
+                        volValueTv.text = "$progress%"
                         CrestQuickPanelHelper.setStreamVolumePercent(
                             context,
                             AudioManager.STREAM_MUSIC,
@@ -2138,84 +2235,229 @@ class SmartIslandOverlayController(
                 override fun onStopTrackingTouch(sb: SeekBar?) {}
             })
         }
-        val brightBtn = buildPillActionButton("Brilho ${status.brightnessPct}%", idleBg) {
-            val next = if (status.brightnessPct >= 75) 35 else 80
-            CrestQuickPanelHelper.setBrightnessOrOpenSettings(context, next)
-            refreshLayoutAndRender()
-        }.withStartMargin(6)
-        volRow.addView(volLabel)
-        volRow.addView(volSeek)
-        volRow.addView(brightBtn)
-        box.addView(volRow)
+        volCapsule.addView(volIcon)
+        volCapsule.addView(volSeek)
+        volCapsule.addView(volValueTv)
+        box.addView(volCapsule)
 
-        // Linha 3: Timer Foco + Arquivos & Armazenamento
-        val timerRow = LinearLayout(context).apply {
+        // Bloco 3: Brilho + Arquivos/Armazenamento (50/50 simétrico)
+        val utilRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(8), 0, 0)
         }
-        listOf(5, 15, 25).forEachIndexed { idx, mins ->
-            timerRow.addView(buildPillActionButton("⏱ ${mins}m", idleBg) {
-                SmartIslandStateStore.updateTimer(IslandTimerEngine.createTimer(mins, "Foco"))
-                quickPanelMode = false
-                expanded = false
+        val compactStorage = status.storageSummary.substringBefore('/').trim()
+        utilRow.addView(
+            buildQuickUtilityChip(
+                iconRes = R.drawable.ic_island_brightness,
+                label = "Brilho · ${status.brightnessPct}%",
+                startMarginDp = 0,
+            ) {
+                val next = if (status.brightnessPct >= 75) 35 else 80
+                CrestQuickPanelHelper.setBrightnessOrOpenSettings(context, next)
                 refreshLayoutAndRender()
-            }.apply {
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (idx > 0) marginStart = dp(6)
-                }
-                gravity = Gravity.CENTER
-                maxLines = 1
-            })
-        }
-        timerRow.addView(buildPillActionButton("Arquivos", idleBg) {
-            CrestQuickPanelHelper.openStorageExplorer(context)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.2f).apply {
-                marginStart = dp(6)
+            },
+        )
+        utilRow.addView(
+            buildQuickUtilityChip(
+                iconRes = R.drawable.ic_island_folder,
+                label = compactStorage.ifBlank { "Arquivos" },
+                startMarginDp = 8,
+            ) {
+                CrestQuickPanelHelper.openStorageExplorer(context)
+            },
+        )
+        box.addView(utilRow)
+
+        // Bloco 4: Barra segmentada de Timer de Foco
+        box.addView(
+            TextView(context).apply {
+                text = "TIMER DE FOCO"
+                setTextColor(IslandDesignTokens.TEXT_MUTED)
+                textSize = 9.5f
+                typeface = Typeface.DEFAULT_BOLD
+                letterSpacing = 0.08f
+                setPadding(dp(2), dp(10), dp(2), dp(4))
+            },
+        )
+        val timerStrip = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(IslandDesignTokens.TILE_SURFACE)
+                setStroke(dp(1), IslandDesignTokens.TILE_BORDER_SUBTLE)
             }
-            gravity = Gravity.CENTER
-            maxLines = 1
-        })
-        box.addView(timerRow)
+        }
+        IslandTimerEngine.quickPresetsMinutes.forEachIndexed { idx, mins ->
+            timerStrip.addView(
+                buildPillActionButton("${mins}m", IslandDesignTokens.TILE_SURFACE_ELEVATED) {
+                    SmartIslandStateStore.updateTimer(IslandTimerEngine.createTimer(mins, "Foco"))
+                    quickPanelMode = false
+                    expanded = false
+                    refreshLayoutAndRender()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+                        if (idx > 0) marginStart = dp(4)
+                    }
+                    minHeight = dp(36)
+                    fontFeatureSettings = "tnum"
+                },
+            )
+        }
+        box.addView(timerStrip)
 
-        box.addView(TextView(context).apply {
-            text = status.storageSummary
-            setTextColor(Color.parseColor("#9C9CA8"))
-            textSize = 10f
-            fontFeatureSettings = "tnum"
-            setPadding(dp(2), dp(4), dp(2), 0)
-        })
-
-        // Linha 4: Prateleira de Clipboard (opt-in, somente memória)
+        // Bloco 5: Prateleira de Clipboard (opt-in, somente memória)
         if (config.tools.clipboardShelfEnabled) {
             val clips = IslandClipboardShelf.items().take(3)
             if (clips.isNotEmpty()) {
-                val clipRow = LinearLayout(context).apply {
+                val clipHeader = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(0, dp(6), 0, 0)
+                    setPadding(dp(2), dp(10), dp(2), dp(4))
                 }
+                clipHeader.addView(TextView(context).apply {
+                    text = "CLIPBOARD (RAM)"
+                    setTextColor(IslandDesignTokens.TEXT_MUTED)
+                    textSize = 9.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    letterSpacing = 0.08f
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                clipHeader.addView(TextView(context).apply {
+                    text = "Limpar"
+                    setTextColor(accentColor)
+                    textSize = 10.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setPadding(dp(8), dp(2), dp(4), dp(2))
+                    setOnClickListener {
+                        it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        IslandClipboardShelf.clear()
+                        refreshLayoutAndRender()
+                    }
+                })
+                box.addView(clipHeader)
+
                 clips.forEachIndexed { idx, item ->
-                    val preview = item.text.replace('\n', ' ').take(16)
-                    clipRow.addView(buildPillActionButton(preview, idleBg) {
-                        IslandClipboardShelf.copyToSystemClipboard(context, item.text)
-                        Toast.makeText(context, "Copiado da prateleira.", Toast.LENGTH_SHORT).show()
-                    }.apply {
-                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                            if (idx > 0) marginStart = dp(4)
-                        }
-                        gravity = Gravity.CENTER
-                        maxLines = 1
-                        ellipsize = TextUtils.TruncateAt.END
-                    })
+                    val preview = item.text.replace('\n', ' ').trim()
+                    box.addView(
+                        buildPillActionButton(preview, IslandDesignTokens.TILE_SURFACE) {
+                            IslandClipboardShelf.copyToSystemClipboard(context, item.text)
+                            Toast.makeText(context, "Copiado da prateleira.", Toast.LENGTH_SHORT).show()
+                        }.apply {
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                dp(38),
+                            ).apply {
+                                if (idx > 0) topMargin = dp(4)
+                            }
+                            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        },
+                    )
                 }
-                clipRow.addView(buildPillActionButton("Limpar", Color.parseColor("#24242C")) {
-                    IslandClipboardShelf.clear()
-                    refreshLayoutAndRender()
-                }.withStartMargin(4))
-                box.addView(clipRow)
             }
+        }
+    }
+
+    private fun buildQuickControlTile(
+        iconRes: Int,
+        title: String,
+        statusText: String,
+        active: Boolean,
+        accentColor: Int,
+        startMarginDp: Int,
+        onClick: () -> Unit,
+    ): LinearLayout {
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(0, dp(56), 1f).apply {
+                if (startMarginDp > 0) marginStart = dp(startMarginDp)
+            }
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                if (active) {
+                    setColor(IslandDesignTokens.withAlphaFraction(accentColor, 0.22f))
+                    setStroke(dp(1), IslandDesignTokens.withAlphaFraction(accentColor, 0.55f))
+                } else {
+                    setColor(IslandDesignTokens.TILE_SURFACE)
+                    setStroke(dp(1), IslandDesignTokens.TILE_BORDER_SUBTLE)
+                }
+            }
+            addView(ImageView(context).apply {
+                setImageResource(iconRes)
+                imageTintList = ColorStateList.valueOf(
+                    if (active) accentColor else IslandDesignTokens.TEXT_SECONDARY,
+                )
+                layoutParams = LinearLayout.LayoutParams(dp(16), dp(16))
+            })
+            addView(TextView(context).apply {
+                text = title
+                setTextColor(IslandDesignTokens.TEXT_PRIMARY)
+                textSize = 11f
+                typeface = Typeface.DEFAULT_BOLD
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(4), 0, 0)
+            })
+            addView(TextView(context).apply {
+                text = statusText
+                setTextColor(if (active) IslandDesignTokens.TEXT_PRIMARY else IslandDesignTokens.TEXT_MUTED)
+                textSize = 9.5f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                onClick()
+            }
+            attachPressFeedback(this)
+        }
+    }
+
+    private fun buildQuickUtilityChip(
+        iconRes: Int,
+        label: String,
+        startMarginDp: Int,
+        onClick: () -> Unit,
+    ): LinearLayout {
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), 0, dp(10), 0)
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                if (startMarginDp > 0) marginStart = dp(startMarginDp)
+            }
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(IslandDesignTokens.TILE_SURFACE)
+                setStroke(dp(1), IslandDesignTokens.TILE_BORDER_SUBTLE)
+            }
+            addView(ImageView(context).apply {
+                setImageResource(iconRes)
+                imageTintList = ColorStateList.valueOf(IslandDesignTokens.TEXT_SECONDARY)
+                layoutParams = LinearLayout.LayoutParams(dp(15), dp(15)).apply {
+                    marginEnd = dp(8)
+                }
+            })
+            addView(TextView(context).apply {
+                text = label
+                setTextColor(IslandDesignTokens.TEXT_PRIMARY)
+                textSize = 11f
+                typeface = Typeface.DEFAULT_BOLD
+                fontFeatureSettings = "tnum"
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                onClick()
+            }
+            attachPressFeedback(this)
         }
     }
 
@@ -2223,56 +2465,96 @@ class SmartIslandOverlayController(
         row: LinearLayout,
         snapshot: IslandSnapshot,
         primaryKind: ActivityKind,
+        accentColor: Int,
     ) {
         when (primaryKind) {
             ActivityKind.MEDIA -> {
                 val media = snapshot.media
                 val customLabel = media?.customActionLabel
-                if (!customLabel.isNullOrBlank()) {
+                if (config.tools.quickPanelEnabled) {
                     row.addView(
-                        buildPillActionButton(customLabel, Color.argb(46, 255, 255, 255)) {
-                            MediaSessionTracker.triggerPrimaryCustomAction()
+                        buildPillIconButton(
+                            R.drawable.ic_island_controls,
+                            "Controles",
+                            IslandDesignTokens.TILE_SURFACE,
+                        ) {
+                            quickPanelMode = true
+                            launcherMode = false
+                            refreshLayoutAndRender()
+                        }.apply {
+                            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
                         },
                     )
                 }
-                row.addView(
+                val transportGroup = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                if (!customLabel.isNullOrBlank()) {
+                    transportGroup.addView(
+                        buildPillActionButton(customLabel, IslandDesignTokens.TILE_SURFACE) {
+                            MediaSessionTracker.triggerPrimaryCustomAction()
+                        }.apply {
+                            minHeight = dp(36)
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                                dp(36),
+                            ).apply {
+                                marginEnd = dp(8)
+                            }
+                        },
+                    )
+                }
+                transportGroup.addView(
                     buildPillIconButton(
                         R.drawable.ic_island_prev,
                         "Faixa anterior",
-                        Color.argb(38, 255, 255, 255),
+                        IslandDesignTokens.TILE_SURFACE,
                     ) {
                         MediaSessionTracker.skipToPrevious()
-                    }.withStartMargin(if (row.childCount > 0) 6 else 0),
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
+                    },
                 )
-                row.addView(
+                transportGroup.addView(
                     buildCircularGlassPlayButton(
                         isPlaying = media?.isPlaying == true,
-                        accentColor = media?.dominantColor ?: IslandDesignTokens.PERSONA_ULTRON,
+                        accentColor = media?.dominantColor ?: accentColor,
                     ) {
                         MediaSessionTracker.togglePlayPause()
-                    }.withStartMargin(6),
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+                            marginStart = dp(10)
+                            marginEnd = dp(10)
+                        }
+                    },
                 )
-                row.addView(
+                transportGroup.addView(
                     buildPillIconButton(
                         R.drawable.ic_island_next,
                         "Próxima faixa",
-                        Color.argb(38, 255, 255, 255),
+                        IslandDesignTokens.TILE_SURFACE,
                     ) {
                         MediaSessionTracker.skipToNext()
-                    }.withStartMargin(6),
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
+                    },
                 )
-                if (config.tools.quickPanelEnabled) {
-                    row.addView(buildPillActionButton("Controles", Color.parseColor("#24242C")) {
-                        quickPanelMode = true
-                        launcherMode = false
+                row.addView(transportGroup)
+                row.addView(
+                    buildPillIconButton(
+                        R.drawable.ic_island_apps,
+                        "Apps",
+                        IslandDesignTokens.TILE_SURFACE,
+                    ) {
+                        launcherMode = true
+                        quickPanelMode = false
                         refreshLayoutAndRender()
-                    }.withStartMargin(6))
-                }
-                row.addView(buildPillActionButton("Apps", Color.parseColor("#18181D")) {
-                    launcherMode = true
-                    quickPanelMode = false
-                    refreshLayoutAndRender()
-                }.withStartMargin(6))
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
+                    },
+                )
             }
             ActivityKind.TIMER -> {
                 val timer = snapshot.timer
@@ -2280,7 +2562,7 @@ class SmartIslandOverlayController(
                     row.addView(
                         buildPillActionButton(
                             if (timer.isRunning) "Pausar" else "Retomar",
-                            IslandDesignTokens.PERSONA_ULTRON,
+                            accentColor,
                         ) {
                             val updated = if (timer.isRunning) {
                                 IslandTimerEngine.pause(timer)
@@ -2288,16 +2570,26 @@ class SmartIslandOverlayController(
                                 IslandTimerEngine.resume(timer)
                             }
                             SmartIslandStateStore.updateTimer(updated)
+                        }.apply {
+                            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
                         },
                     )
-                    row.addView(buildPillActionButton("+1 min", Color.parseColor("#24242C")) {
+                    row.addView(buildPillActionButton("+1 min", IslandDesignTokens.TILE_SURFACE_ELEVATED) {
                         SmartIslandStateStore.updateTimer(IslandTimerEngine.addSeconds(timer, 60))
-                    }.withStartMargin(6))
-                    row.addView(buildPillActionButton("Encerrar", Color.parseColor("#18181D")) {
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                            marginStart = dp(8)
+                        }
+                    })
+                    row.addView(buildPillActionButton("Encerrar", IslandDesignTokens.TILE_SURFACE) {
                         expanded = false
                         SmartIslandStateStore.clearTimer()
                         refreshLayoutAndRender()
-                    }.withStartMargin(6))
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                            marginStart = dp(8)
+                        }
+                    })
                 }
             }
             ActivityKind.NOTIFICATION -> {
@@ -2309,74 +2601,125 @@ class SmartIslandOverlayController(
                             IslandDesignTokens.PERSONA_ULTRON,
                         ) {
                             enterInlineReplyMode()
+                        }.apply {
+                            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
                         },
                     )
                 }
                 if (notif?.contentIntent != null) {
                     row.addView(
-                        buildPillActionButton("Abrir", Color.parseColor("#24242C")) {
+                        buildPillActionButton("Abrir", IslandDesignTokens.TILE_SURFACE_ELEVATED) {
                             openNotificationTarget(notif)
-                        }.withStartMargin(if (row.childCount > 0) 6 else 0),
+                        }.apply {
+                            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                                if (row.childCount > 0) marginStart = dp(8)
+                            }
+                        },
                     )
                 }
                 row.addView(
-                    buildPillActionButton("Dispensar", Color.parseColor("#18181D")) {
+                    buildPillActionButton("Dispensar", IslandDesignTokens.TILE_SURFACE) {
                         expanded = false
                         SmartIslandStateStore.clearNotification(notif?.key)
                         SmartIslandStateStore.clearSystemEvent()
                         refreshLayoutAndRender()
-                    }.withStartMargin(if (row.childCount > 0) 6 else 0),
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                            if (row.childCount > 0) marginStart = dp(8)
+                        }
+                    },
                 )
             }
             ActivityKind.ULTRON_ACTIVE,
             ActivityKind.ULTRON_CRITICAL -> {
                 row.addView(buildPillActionButton("Parar", Color.parseColor("#B91C1C")) {
                     performHardStop()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
                 })
                 if (snapshot.coreState.mode == IslandMode.SPEAKING) {
-                    row.addView(buildPillActionButton("Silenciar voz", Color.parseColor("#24242C")) {
+                    row.addView(buildPillActionButton("Silenciar", IslandDesignTokens.TILE_SURFACE_ELEVATED) {
                         sendCoreVoiceIntent(ACTION_ISLAND_MUTE_TTS)
-                    }.withStartMargin(6))
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                            marginStart = dp(8)
+                        }
+                    })
                 }
                 row.addView(
                     buildPillActionButton(
-                        if (config.audioAndAI.micMuted) "Ativar mic" else "Silenciar mic",
-                        Color.parseColor("#24242C"),
+                        if (config.audioAndAI.micMuted) "Ativar mic" else "Mutar mic",
+                        IslandDesignTokens.TILE_SURFACE_ELEVATED,
                     ) {
                         toggleMicMute()
-                    }.withStartMargin(6),
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                            marginStart = dp(8)
+                        }
+                    },
                 )
-                row.addView(buildPillActionButton("Abrir", Color.parseColor("#18181D")) {
+                row.addView(buildPillActionButton("Abrir", IslandDesignTokens.TILE_SURFACE) {
                     launchCoreApp()
-                }.withStartMargin(6))
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                        marginStart = dp(8)
+                    }
+                })
             }
             ActivityKind.NONE -> {
+                row.orientation = LinearLayout.VERTICAL
+                val topRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                }
                 if (config.tools.quickPanelEnabled) {
-                    row.addView(buildPillActionButton("Controles", Color.parseColor("#24242C")) {
+                    topRow.addView(buildPillActionButton("Controles", IslandDesignTokens.TILE_SURFACE_ELEVATED) {
                         quickPanelMode = true
                         launcherMode = false
                         refreshLayoutAndRender()
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
+                    })
+                } else {
+                    topRow.addView(buildPillActionButton("Histórico", IslandDesignTokens.TILE_SURFACE_ELEVATED) {
+                        openPluginTab("tools")
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
                     })
                 }
-                row.addView(buildPillActionButton("Apps", Color.parseColor("#24242C")) {
+                topRow.addView(buildPillActionButton("Apps rápidos", IslandDesignTokens.TILE_SURFACE_ELEVATED) {
                     launcherMode = true
                     quickPanelMode = false
                     refreshLayoutAndRender()
-                }.withStartMargin(if (row.childCount > 0) 6 else 0))
-                row.addView(
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                        marginStart = dp(8)
+                    }
+                })
+
+                val bottomRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, dp(8), 0, 0)
+                }
+                bottomRow.addView(
                     buildPillActionButton(
                         if (config.audioAndAI.micMuted) "Ativar mic" else "Silenciar mic",
-                        Color.parseColor("#24242C"),
+                        IslandDesignTokens.TILE_SURFACE,
                     ) {
                         toggleMicMute()
-                    }.withStartMargin(6),
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
+                    },
                 )
-                row.addView(buildPillActionButton("Histórico", Color.parseColor("#24242C")) {
-                    openPluginTab("tools")
-                }.withStartMargin(6))
-                row.addView(buildPillActionButton("U.L.T.R.O.N.", IslandDesignTokens.PERSONA_ULTRON) {
+                bottomRow.addView(buildPillActionButton("U.L.T.R.O.N.", IslandDesignTokens.PERSONA_ULTRON) {
                     launchCoreApp()
-                }.withStartMargin(6))
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                        marginStart = dp(8)
+                    }
+                })
+
+                row.addView(topRow)
+                row.addView(bottomRow)
             }
         }
     }
@@ -2615,6 +2958,22 @@ class SmartIslandOverlayController(
         }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachPressFeedback(view: View) {
+        view.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.animate().scaleX(0.97f).scaleY(0.97f).setDuration(80L).start()
+                }
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_CANCEL -> {
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(120L).start()
+                }
+            }
+            false
+        }
+    }
+
     private fun buildCircularGlassPlayButton(
         isPlaying: Boolean,
         accentColor: Int,
@@ -2622,20 +2981,21 @@ class SmartIslandOverlayController(
     ): ImageView {
         return ImageView(context).apply {
             setImageResource(if (isPlaying) R.drawable.ic_island_pause else R.drawable.ic_island_play)
-            imageTintList = ColorStateList.valueOf(Color.parseColor("#F5F5F7"))
+            imageTintList = ColorStateList.valueOf(IslandDesignTokens.TEXT_PRIMARY)
             contentDescription = if (isPlaying) "Pausar" else "Reproduzir"
             scaleType = ImageView.ScaleType.CENTER_INSIDE
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            setPadding(dp(10), dp(10), dp(10), dp(10))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(IslandDesignTokens.withAlphaFraction(accentColor, 0.78f))
-                setStroke(dp(1), Color.argb(95, 255, 255, 255))
+                setColor(IslandDesignTokens.withAlphaFraction(accentColor, 0.85f))
+                setStroke(dp(1), Color.argb(100, 255, 255, 255))
             }
             setOnClickListener {
                 it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                 onClick()
             }
+            attachPressFeedback(this)
         }
     }
 
@@ -2647,20 +3007,21 @@ class SmartIslandOverlayController(
     ): ImageView {
         return ImageView(context).apply {
             setImageResource(drawableRes)
-            imageTintList = ColorStateList.valueOf(Color.parseColor("#F5F5F7"))
+            imageTintList = ColorStateList.valueOf(IslandDesignTokens.TEXT_PRIMARY)
             contentDescription = contentDesc
             scaleType = ImageView.ScaleType.CENTER_INSIDE
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(30))
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
+            setPadding(dp(9), dp(9), dp(9), dp(9))
             background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
+                cornerRadius = dp(12).toFloat()
                 setColor(bgColor)
-                setStroke(dp(1), Color.argb(38, 255, 255, 255))
+                setStroke(dp(1), IslandDesignTokens.TILE_BORDER_SUBTLE)
             }
             setOnClickListener {
                 it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                 onClick()
             }
+            attachPressFeedback(this)
         }
     }
 
@@ -2671,26 +3032,31 @@ class SmartIslandOverlayController(
     ): TextView {
         return TextView(context).apply {
             text = label
-            setTextColor(Color.parseColor("#F5F5F7"))
-            textSize = 11f
+            setTextColor(IslandDesignTokens.TEXT_PRIMARY)
+            textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            minHeight = dp(30)
-            setPadding(dp(11), dp(5), dp(11), dp(5))
+            minHeight = dp(38)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(12), dp(6), dp(12), dp(6))
             background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
+                cornerRadius = dp(12).toFloat()
                 setColor(bgColor)
-                if (bgColor == Color.parseColor("#24242C") ||
+                if (bgColor == IslandDesignTokens.TILE_SURFACE ||
+                    bgColor == IslandDesignTokens.TILE_SURFACE_ELEVATED ||
+                    bgColor == Color.parseColor("#24242C") ||
                     bgColor == Color.parseColor("#18181D") ||
                     bgColor == Color.parseColor("#1E1E26")
                 ) {
-                    setStroke(dp(1), Color.parseColor("#2E2E39"))
+                    setStroke(dp(1), IslandDesignTokens.TILE_BORDER_SUBTLE)
                 }
             }
             setOnClickListener {
                 it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                 onClick()
             }
+            attachPressFeedback(this)
         }
     }
 

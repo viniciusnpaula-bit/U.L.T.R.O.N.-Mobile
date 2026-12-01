@@ -335,7 +335,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(4), dp(4), dp(4), dp(4))
             background = GradientDrawable().apply {
-                cornerRadius = dp(11).toFloat()
+                cornerRadius = dp(12).toFloat()
                 setColor(getColor(R.color.ultron_surface))
                 setStroke(dp(1), getColor(R.color.ultron_border))
             }
@@ -343,22 +343,23 @@ class MainActivity : AppCompatActivity() {
         fun tabBtn(label: String, onSelect: () -> Unit): MaterialButton {
             return chipButton(label, onSelect).apply {
                 textSize = 11.5f
-                cornerRadius = dp(8)
-                minHeight = dp(34)
+                cornerRadius = dp(9)
+                minHeight = dp(40)
                 insetTop = 0
                 insetBottom = 0
+                maxLines = 1
                 setPadding(dp(4), dp(4), dp(4), dp(4))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
         }
-        tabPermissionsBtn = tabBtn("Permissões") { selectTab(ControlTab.PERMISSIONS) }
+        tabPermissionsBtn = tabBtn("Início") { selectTab(ControlTab.PERMISSIONS) }
         tabLayoutBtn = tabBtn("Layout") { selectTab(ControlTab.LAYOUT) }.apply {
             (layoutParams as LinearLayout.LayoutParams).apply {
                 marginStart = dp(4)
                 marginEnd = dp(4)
             }
         }
-        tabAppearanceBtn = tabBtn("Aparência") { selectTab(ControlTab.APPEARANCE) }.apply {
+        tabAppearanceBtn = tabBtn("Visual") { selectTab(ControlTab.APPEARANCE) }.apply {
             (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(4)
         }
         tabToolsBtn = tabBtn("Ajustes") {
@@ -1251,7 +1252,7 @@ class MainActivity : AppCompatActivity() {
 
                     col.addView(cardTitle("Bluetooth e fones"))
                     val btRow = horizontalRow(topMarginDp = 6)
-                    listOf("#38BDF8" to "Azul claro", "#3B82F6" to "Azul royal", "#A855F7" to "Violeta")
+                    listOf("#38BDF8" to "Azul claro", "#3B82F6" to "Azul royal", "#14B8A6" to "Teal")
                         .forEachIndexed { idx, (hex, label) ->
                             val b = chipButton(label) {
                                 updateToolsConfig { it.copy(bluetoothColor = hex) }
@@ -1556,40 +1557,36 @@ class MainActivity : AppCompatActivity() {
                     )
                     return@runOnUiThread
                 }
-                for (item in items) {
+                items.forEachIndexed { idx, item ->
+                    if (idx > 0) {
+                        historyListContainer.addView(dividerLine())
+                    }
                     val rowBox = LinearLayout(this).apply {
                         orientation = LinearLayout.VERTICAL
-                        setPadding(dp(10), dp(8), dp(10), dp(8))
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                        ).apply {
-                            bottomMargin = dp(6)
-                        }
-                        background = GradientDrawable().apply {
-                            cornerRadius = dp(10).toFloat()
-                            setColor(Color.parseColor("#18181D"))
-                            setStroke(dp(1), getColor(R.color.ultron_border))
-                        }
+                        setPadding(dp(2), dp(10), dp(2), dp(10))
                     }
-                    val statusTag = if (item.wasDismissed) " • Dispensada" else ""
+                    val statusTag = if (item.wasDismissed) " · Dispensada" else ""
                     rowBox.addView(TextView(this).apply {
-                        text = "${item.appName} • ${fmt.format(Date(item.timestampMs))}$statusTag"
-                        setTextColor(getColor(R.color.ultron_crimson))
+                        text = "${item.appName} · ${fmt.format(Date(item.timestampMs))}$statusTag"
+                        setTextColor(getColor(R.color.ultron_text_tertiary))
                         textSize = 11f
                         typeface = Typeface.DEFAULT_BOLD
+                        fontFeatureSettings = "tnum"
                     })
                     rowBox.addView(TextView(this).apply {
                         text = item.title
                         setTextColor(getColor(R.color.ultron_text_primary))
-                        textSize = 13f
+                        textSize = 13.5f
                         typeface = Typeface.DEFAULT_BOLD
+                        setPadding(0, dp(2), 0, 0)
                     })
                     if (item.text.isNotBlank()) {
                         rowBox.addView(TextView(this).apply {
                             text = item.text
                             setTextColor(getColor(R.color.ultron_text_secondary))
                             textSize = 12f
+                            setLineSpacing(0f, 1.15f)
+                            setPadding(0, dp(2), 0, 0)
                         })
                     }
                     historyListContainer.addView(rowBox)
@@ -2149,11 +2146,12 @@ class MainActivity : AppCompatActivity() {
         ).apply {
             text = label
             textSize = 12f
-            cornerRadius = dp(8)
+            cornerRadius = dp(10)
             insetTop = 0
             insetBottom = 0
-            minHeight = dp(36)
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+            minHeight = dp(40)
+            maxLines = 1
+            setPadding(dp(10), dp(6), dp(10), dp(6))
             setOnClickListener {
                 it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                 onClick()
@@ -2228,10 +2226,10 @@ class MainActivity : AppCompatActivity() {
         return MaterialButton(this).apply {
             text = label
             textSize = 13f
-            cornerRadius = dp(10)
+            cornerRadius = dp(12)
             insetTop = 0
             insetBottom = 0
-            minHeight = dp(42)
+            minHeight = dp(44)
             backgroundTintList = ColorStateList.valueOf(getColor(R.color.ultron_crimson))
             setTextColor(getColor(R.color.ultron_text_primary))
         }
@@ -2245,10 +2243,10 @@ class MainActivity : AppCompatActivity() {
         ).apply {
             text = label
             textSize = 13f
-            cornerRadius = dp(10)
+            cornerRadius = dp(12)
             insetTop = 0
             insetBottom = 0
-            minHeight = dp(42)
+            minHeight = dp(44)
             backgroundTintList = ColorStateList.valueOf(getColor(R.color.ultron_surface_elevated))
             strokeColor = ColorStateList.valueOf(getColor(R.color.ultron_border))
             setTextColor(getColor(R.color.ultron_text_primary))
@@ -2264,7 +2262,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 getColor(R.color.ultron_border)
             }
-            radius = dp(12).toFloat()
+            radius = dp(14).toFloat()
             cardElevation = 0f
         }
     }
@@ -2304,17 +2302,18 @@ class MainActivity : AppCompatActivity() {
             text = textValue
             setTextColor(getColor(R.color.ultron_text_secondary))
             textSize = 12f
+            setLineSpacing(0f, 1.2f)
             setPadding(0, dp(2), 0, 0)
         }
 
     private fun sectionLabel(textValue: String): TextView {
         return TextView(this).apply {
-            text = textValue
-            setTextColor(getColor(R.color.ultron_text_secondary))
-            textSize = 12.5f
+            text = textValue.uppercase(Locale.getDefault())
+            setTextColor(getColor(R.color.ultron_text_tertiary))
+            textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
-            letterSpacing = 0.01f
-            setPadding(dp(2), 0, 0, dp(8))
+            letterSpacing = 0.07f
+            setPadding(dp(4), dp(4), 0, dp(8))
         }
     }
 

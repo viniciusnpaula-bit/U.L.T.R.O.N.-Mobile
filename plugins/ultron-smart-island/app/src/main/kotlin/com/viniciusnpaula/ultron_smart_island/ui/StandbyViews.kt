@@ -39,10 +39,10 @@ class LedMatrixTickView(context: Context) : View(context) {
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val len = textValue.length.coerceAtLeast(1)
-        val charW = 5f * (2.2f * density)
-        val spacing = 2.2f * density
+        val charW = 5f * (1.7f * density)
+        val spacing = 1.7f * density
         val desiredW = (len * charW + (len - 1) * spacing + 4f * density).toInt()
-        val desiredH = (7f * (2.1f * density) + 2f * density).toInt()
+        val desiredH = (7f * (1.65f * density) + 2f * density).toInt()
         setMeasuredDimension(
             resolveSize(desiredW, widthMeasureSpec),
             resolveSize(desiredH, heightMeasureSpec),
@@ -59,7 +59,7 @@ class LedMatrixTickView(context: Context) : View(context) {
         val rows = 7
         val totalCols = textValue.length * colsPerGlyph + (textValue.length - 1)
         val cell = minOf(w / totalCols.coerceAtLeast(1), h / rows)
-        val radius = cell * 0.38f
+        val radius = cell * 0.36f
         val startX = (w - totalCols * cell) * 0.5f
         val startY = (h - rows * cell) * 0.5f
 
