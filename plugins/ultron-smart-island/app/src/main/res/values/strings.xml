@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ULTRON Dynamic islands</string>
+    <string name="accessibility_service_label">ULTRON Dynamic islands (Overlay)</string>
+    <string name="accessibility_service_description">Exibe a pílula ULTRON Dynamic islands sobre a barra de status e tela de bloqueio sem coletar conteúdo digitado.</string>
+    <string name="notification_listener_label">ULTRON Dynamic islands (Notificações)</string>
+    <string name="quick_tile_label">ULTRON Island</string>
+</resources>

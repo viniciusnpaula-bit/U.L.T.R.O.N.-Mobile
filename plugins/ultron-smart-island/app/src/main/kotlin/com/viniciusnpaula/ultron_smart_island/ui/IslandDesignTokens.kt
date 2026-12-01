@@ -1,0 +1,148 @@
+package com.viniciusnpaula.ultron_smart_island.ui
+
+import android.content.Context
+import android.os.Build
+import kotlin.math.roundToInt
+
+data class IslandThemePalette(
+    val surfaceColor: Int,
+    val primaryAccent: Int,
+    val secondaryAccent: Int,
+)
+
+/**
+ * Tokens visuais centrais da linguagem OLED Obsidian + Ambient Glow + paletas Crest da Smart Island v2.2.0.
+ */
+object IslandDesignTokens {
+    const val CUTOUT_CORE_BLACK: Int = 0xFF000000.toInt()
+    const val OBSIDIAN_SURFACE: Int = 0xFF0D0F12.toInt()
+    const val OBSIDIAN_ALPHA_DEFAULT: Float = 0.94f
+
+    const val DUSK_SURFACE: Int = 0xFF14161F.toInt()
+    const val DUSK_ACCENT: Int = 0xFF818CF8.toInt()
+    const val DUSK_SECONDARY: Int = 0xFF38BDF8.toInt()
+
+    const val DRACULA_SURFACE: Int = 0xFF1E1F29.toInt()
+    const val DRACULA_ACCENT: Int = 0xFFBD93F9.toInt()
+    const val DRACULA_SECONDARY: Int = 0xFFFF79C6.toInt()
+
+    const val EVERFOREST_SURFACE: Int = 0xFF1E2326.toInt()
+    const val EVERFOREST_ACCENT: Int = 0xFFA7C080.toInt()
+    const val EVERFOREST_SECONDARY: Int = 0xFFE69875.toInt()
+
+    const val AMBIENT_GLOW_ALPHA_MIN: Float = 0.15f
+    const val AMBIENT_GLOW_ALPHA_MAX: Float = 0.24f
+    const val AMBIENT_GLOW_ALPHA_DEFAULT: Float = 0.20f
+
+    const val HAIRLINE_WIDTH_DP: Float = 0.8f
+    const val HAIRLINE_ALPHA_ACTIVE: Float = 0.28f
+    const val HAIRLINE_ALPHA_PAUSED: Float = 0.14f
+
+    const val PERSONA_ULTRON: Int = 0xFFEF233C.toInt()
+    const val PERSONA_JARVIS: Int = 0xFF38BDF8.toInt()
+    const val PERSONA_VISAO: Int = 0xFFF59E0B.toInt()
+    const val PERSONA_EDITH: Int = 0xFF10B981.toInt()
+
+    const val POWER_CHARGING: Int = 0xFF10B981.toInt()
+    const val POWER_LOW_BATTERY: Int = 0xFFEF4444.toInt()
+    const val POWER_SAVER_AMBER: Int = 0xFFF59E0B.toInt()
+    const val GLASS_WHITE_NEUTRAL: Int = 0xFFFFFFFF.toInt()
+
+    val allPersonaColors: IntArray = intArrayOf(
+        PERSONA_ULTRON,
+        PERSONA_JARVIS,
+        PERSONA_VISAO,
+        PERSONA_EDITH,
+    )
+
+    fun personaColor(persona: String?): Int {
+        val clean = persona?.trim()?.uppercase().orEmpty()
+        return when {
+            clean.contains("JARVIS") -> PERSONA_JARVIS
+            clean.contains("VISAO") || clean.contains("VISÃO") -> PERSONA_VISAO
+            clean.contains("EDITH") -> PERSONA_EDITH
+            else -> PERSONA_ULTRON
+        }
+    }
+
+    fun resolveThemePalette(
+        presetId: String?,
+        persona: String?,
+        systemAccentColor: Int? = null,
+    ): IslandThemePalette {
+        val clean = presetId?.trim()?.uppercase().orEmpty()
+        return when (clean) {
+            "DUSK" -> IslandThemePalette(
+                surfaceColor = DUSK_SURFACE,
+                primaryAccent = clampMinLuminance(DUSK_ACCENT),
+                secondaryAccent = clampMinLuminance(DUSK_SECONDARY),
+            )
+            "DRACULA" -> IslandThemePalette(
+                surfaceColor = DRACULA_SURFACE,
+                primaryAccent = clampMinLuminance(DRACULA_ACCENT),
+                secondaryAccent = clampMinLuminance(DRACULA_SECONDARY),
+            )
+            "EVERFOREST" -> IslandThemePalette(
+                surfaceColor = EVERFOREST_SURFACE,
+                primaryAccent = clampMinLuminance(EVERFOREST_ACCENT),
+                secondaryAccent = clampMinLuminance(EVERFOREST_SECONDARY),
+            )
+            "SYSTEM_ACCENT" -> {
+                val baseAccent = clampMinLuminance(systemAccentColor ?: personaColor(persona))
+                IslandThemePalette(
+                    surfaceColor = OBSIDIAN_SURFACE,
+                    primaryAccent = baseAccent,
+                    secondaryAccent = baseAccent,
+                )
+            }
+            else -> {
+                val personaClr = personaColor(persona)
+                IslandThemePalette(
+                    surfaceColor = OBSIDIAN_SURFACE,
+                    primaryAccent = personaClr,
+                    secondaryAccent = personaClr,
+                )
+            }
+        }
+    }
+
+    fun readAndroidSystemAccent(context: Context): Int? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+        return try {
+            context.getColor(android.R.color.system_accent1_400)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun relativeLuminance(argb: Int): Float {
+        val r = (argb ushr 16) and 0xFF
+        val g = (argb ushr 8) and 0xFF
+        val b = argb and 0xFF
+        return (0.2126f * r + 0.7152f * g + 0.0722f * b) / 255f
+    }
+
+    /**
+     * Garante luminância mínima legível sobre fundo OLED preto (#000000 / #0D0F12).
+     */
+    fun clampMinLuminance(argb: Int, minLuminance: Float = 0.28f): Int {
+        val target = minLuminance.coerceIn(0.05f, 0.90f)
+        val currentLum = relativeLuminance(argb)
+        if (currentLum >= target) {
+            return (argb and 0x00FFFFFF) or (0xFF shl 24)
+        }
+        val r = (argb ushr 16) and 0xFF
+        val g = (argb ushr 8) and 0xFF
+        val b = argb and 0xFF
+        val boost = ((target - currentLum) / (1f - currentLum).coerceAtLeast(0.01f)).coerceIn(0f, 1f)
+        val nr = (r + (255 - r) * boost).roundToInt().coerceIn(0, 255)
+        val ng = (g + (255 - g) * boost).roundToInt().coerceIn(0, 255)
+        val nb = (b + (255 - b) * boost).roundToInt().coerceIn(0, 255)
+        return (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+    }
+
+    fun withAlphaFraction(argb: Int, fraction: Float): Int {
+        val alpha = (fraction.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+        return (argb and 0x00FFFFFF) or (alpha shl 24)
+    }
+}

@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "repository": "viniciusnpaula-bit/U.L.T.R.O.N.-Mobile",
+  "plugins": [
+    {
+      "id": "ultron-smart-island",
+      "name": "ULTRON Dynamic islands",
+      "subtitle": "Ilha Dinâmica modular e extensível (Companion APK)",
+      "description": "Plugin em APK separado para expandir a Ilha Dinâmica do U.L.T.R.O.N. com controles dedicados, visuais avançados e evolução independente do aplicativo principal.",
+      "packageName": "com.viniciusnpaula.ultron_smart_island",
+      "tagPrefix": "smart-island-v",
+      "assetPrefix": "ultron-smart-island-",
+      "checksumAsset": "checksums.sha256",
+      "minCoreVersion": "1.7.4",
+      "requiresAndroid": "8.0+",
+      "features": [
+        "Painel Rápido na ilha (Wi-Fi, Bluetooth, DND, volume, brilho, arquivos e Quick Settings Tile)",
+        "Timer de Foco / Pomodoro integrado à fila de prioridades com controles ao vivo",
+        "Letras sincronizadas via LRCLIB (HTTPS sem chave) + paletas Crest e Material You",
+        "Prateleira de Clipboard em memória (opt-in, fail-closed) + bloqueio de deslize",
+        "Download verificado via GitHub Releases com SHA-256 e assinatura pareada ao Core"
+      ],
+      "permissionsNote": "Ao abrir pela primeira vez, o módulo poderá pedir Sobreposição e Acesso a Notificações."
+    }
+  ]
+}

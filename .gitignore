@@ -25,7 +25,7 @@ pubspec.lock
 /android/app/src/profile/
 /android/app/src/main/res/drawable-v21/
 /android/app/src/main/res/drawable/launch_background.xml
-/android/app/src/main/res/values/
+/android/app/src/main/res/values/styles.xml
 /android/app/src/main/res/values-night/
 
 # Downloaded during build; sherpa-onnx KWS model is packaged into the APK.
@@ -33,3 +33,12 @@ pubspec.lock
 
 # Official sherpa-onnx Android runtime AAR downloaded during build.
 /android/app/libs/sherpa-onnx-1.13.8.aar
+
+# Smart Island companion APK local build artifacts
+/plugins/ultron-smart-island/local.properties
+/plugins/ultron-smart-island/.gradle/
+/plugins/ultron-smart-island/.kotlin/
+/plugins/ultron-smart-island/build/
+/plugins/ultron-smart-island/app/build/
+*.hprof
+/plugins/ultron-smart-island/release_*/

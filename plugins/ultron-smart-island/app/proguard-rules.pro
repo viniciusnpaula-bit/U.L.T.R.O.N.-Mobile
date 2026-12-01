@@ -1,0 +1,5 @@
+-keep class com.viniciusnpaula.ultron_smart_island.shizuku.ShizukuPermissionUserService { *; }
+-keep class com.viniciusnpaula.ultron_smart_island.shizuku.IShizukuPermissionService { *; }
+-keep class com.viniciusnpaula.ultron_smart_island.shizuku.IShizukuPermissionService$Stub { *; }
+-keep class rikka.shizuku.** { *; }
+-dontwarn rikka.shizuku.**

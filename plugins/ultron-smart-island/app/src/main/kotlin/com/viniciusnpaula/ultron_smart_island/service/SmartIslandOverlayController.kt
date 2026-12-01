@@ -1,0 +1,2727 @@
+package com.viniciusnpaula.ultron_smart_island.service
+
+import android.accessibilityservice.AccessibilityService
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.annotation.SuppressLint
+import android.app.KeyguardManager
+import android.app.RemoteInput
+import android.content.Context
+import android.content.Intent
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Outline
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.Editable
+import android.text.TextUtils
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewOutlineProvider
+import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.SpringAnimation
+import androidx.dynamicanimation.animation.SpringForce
+import com.viniciusnpaula.ultron_smart_island.MainActivity
+import com.viniciusnpaula.ultron_smart_island.R
+import com.viniciusnpaula.ultron_smart_island.bridge.SignatureVerifier
+import com.viniciusnpaula.ultron_smart_island.data.DraftReplyStore
+import com.viniciusnpaula.ultron_smart_island.data.IslandClipboardShelf
+import com.viniciusnpaula.ultron_smart_island.model.ActivityKind
+import com.viniciusnpaula.ultron_smart_island.model.CompanionSide
+import com.viniciusnpaula.ultron_smart_island.model.CutoutPosition
+import com.viniciusnpaula.ultron_smart_island.model.GestureActionEngine
+import com.viniciusnpaula.ultron_smart_island.model.GestureDirection
+import com.viniciusnpaula.ultron_smart_island.model.GestureOutcome
+import com.viniciusnpaula.ultron_smart_island.model.IslandMode
+import com.viniciusnpaula.ultron_smart_island.model.IslandPriorityQueue
+import com.viniciusnpaula.ultron_smart_island.model.IslandSnapshot
+import com.viniciusnpaula.ultron_smart_island.model.IslandStyle
+import com.viniciusnpaula.ultron_smart_island.model.IslandThemePreset
+import com.viniciusnpaula.ultron_smart_island.model.IslandTimerEngine
+import com.viniciusnpaula.ultron_smart_island.model.LandscapeMode
+import com.viniciusnpaula.ultron_smart_island.model.MediaActivity
+import com.viniciusnpaula.ultron_smart_island.model.NotificationActivity
+import com.viniciusnpaula.ultron_smart_island.model.SmartIslandConfig
+import com.viniciusnpaula.ultron_smart_island.model.SmartIslandConfigStore
+import com.viniciusnpaula.ultron_smart_island.model.SmartIslandStateStore
+import com.viniciusnpaula.ultron_smart_island.model.SpringProfile
+import com.viniciusnpaula.ultron_smart_island.ui.AppIconCache
+import com.viniciusnpaula.ultron_smart_island.ui.ChargingRingView
+import com.viniciusnpaula.ultron_smart_island.ui.IslandBackgroundDrawable
+import com.viniciusnpaula.ultron_smart_island.ui.IslandDesignTokens
+import com.viniciusnpaula.ultron_smart_island.ui.LedMatrixTickView
+import com.viniciusnpaula.ultron_smart_island.ui.LiquidChargeBarView
+import com.viniciusnpaula.ultron_smart_island.ui.PersonaConstellationView
+import com.viniciusnpaula.ultron_smart_island.ui.UnlockScanView
+import com.viniciusnpaula.ultron_smart_island.ui.WavySeekBarView
+import java.util.Locale
+
+/**
+ * Controlador visual v2.1.0 da Smart Island:
+ * - Linguagem OLED Obsidian + Ambient Glow + camuflagem orgânica do U-cutout via IslandBackgroundDrawable
+ * - Ícones full-color em cache LRU (AppIconCache) + extração de paleta (MediaPaletteExtractor)
+ * - Micro-telemetria viva no estado minimizado (capa, 5 barras, anel/matriz de energia, bolha dupla)
+ * - Card de mídia em 3 faixas ergonômicas com WavySeekBarView, Output Chip e Constelação U.L.T.R.O.N.
+ * - Morphing elástico com SpringAnimation por orientação + preservação determinística de FLAG_NOT_TOUCHABLE
+ */
+class SmartIslandOverlayController(
+    private val context: Context,
+    private val useAccessibilityOverlay: Boolean,
+    private val onGlobalAction: ((Int) -> Unit)? = null,
+) {
+    private val windowManager =
+        context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val keyguardManager =
+        context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val islandBackground = IslandBackgroundDrawable()
+    private val pausedArtFilter = ColorMatrixColorFilter(
+        ColorMatrix().apply { setSaturation(0.55f) },
+    )
+
+    private var rootFrame: FrameLayout? = null
+    private var rootContainer: LinearLayout? = null
+    private var unlockScanView: UnlockScanView? = null
+
+    private var mediaTopStripView: LinearLayout? = null
+    private var mediaTopAppIcon: ImageView? = null
+    private var mediaTopAppName: TextView? = null
+    private var personaConstellation: PersonaConstellationView? = null
+    private var audioOutputChip: TextView? = null
+
+    private var headerRowView: LinearLayout? = null
+    private var companionLeftView: View? = null
+    private var dotView: View? = null
+    private var chargingRingView: ChargingRingView? = null
+    private var micMutedBadge: ImageView? = null
+    private var privacyDotView: View? = null
+    private var leadingThumbFrame: FrameLayout? = null
+    private var leadingThumbView: ImageView? = null
+    private var thumbAppBadgeView: ImageView? = null
+    private var textsColView: LinearLayout? = null
+    private var titleView: TextView? = null
+    private var subtitleView: TextView? = null
+    private var notifGroupBadge: TextView? = null
+    private var ledMatrixTickView: LedMatrixTickView? = null
+    private var waveformView: MiniWaveformView? = null
+    private var companionRightView: View? = null
+    private var dragPreviewBanner: TextView? = null
+
+    private var mediaProgressContainer: LinearLayout? = null
+    private var mediaLyricsText: TextView? = null
+    private var wavySeekBar: WavySeekBarView? = null
+    private var mediaElapsedText: TextView? = null
+    private var mediaDurationText: TextView? = null
+
+    private var chargingExpandedBox: LinearLayout? = null
+    private var liquidChargeBar: LiquidChargeBarView? = null
+    private var chargingWattsText: TextView? = null
+
+    private var launcherContainer: LinearLayout? = null
+    private var quickPanelContainer: LinearLayout? = null
+    private var replyContainer: LinearLayout? = null
+    private var replyEditText: EditText? = null
+    private var actionsRow: LinearLayout? = null
+
+    private var springX: SpringAnimation? = null
+    private var springY: SpringAnimation? = null
+    private var springScaleX: SpringAnimation? = null
+    private var springScaleY: SpringAnimation? = null
+    private var breathingAnimator: ObjectAnimator? = null
+
+    private var attached = false
+    private var expanded = false
+    private var lastRenderedExpanded = false
+    private var launcherMode = false
+    private var quickPanelMode = false
+    private var inlineReplyMode = false
+    private var activeLyrics: ParsedLyrics? = null
+    private var lastLyricsKey = ""
+    private var bindingDraftText = false
+    private var activeDraftKey = ""
+    private var screenInteractive = true
+    private var hiddenByIdleTimer = false
+    private var hiddenTemporarily = false
+    private var autoHiddenInExcludedApp = false
+    private var isSeekingMedia = false
+    private var hardStopping = false
+    private var lastNotificationTimestamp = 0L
+    private var lastSystemEventTimestamp = 0L
+
+    private var downRawX = 0f
+    private var downRawY = 0f
+    private var longPressFired = false
+    private var isDragging = false
+
+    private var config: SmartIslandConfig = SmartIslandConfigStore.load(context)
+    private var currentSnapshot: IslandSnapshot = SmartIslandStateStore.currentSnapshot
+
+    private val longPressRunnable = Runnable {
+        if (!inlineReplyMode && isDragging) {
+            longPressFired = true
+            isDragging = false
+            dragPreviewBanner?.visibility = View.GONE
+            snapBackSpring()
+            handleGestureDirection(GestureDirection.LONG_PRESS)
+        }
+    }
+
+    private val autoShowResetRunnable = Runnable {
+        if (!expanded &&
+            !inlineReplyMode &&
+            currentSnapshot.resolved.primary == ActivityKind.NOTIFICATION
+        ) {
+            SmartIslandStateStore.clearNotification()
+        }
+    }
+
+    private val systemEventClearRunnable = Runnable {
+        SmartIslandStateStore.clearSystemEvent()
+    }
+
+    private val hardStopCollapseRunnable = Runnable {
+        hardStopping = false
+        expanded = false
+        launcherMode = false
+        SmartIslandStateStore.resetToIdle()
+        refreshLayoutAndRender()
+    }
+
+    private val idleHideRunnable = Runnable {
+        if (!expanded &&
+            !launcherMode &&
+            !inlineReplyMode &&
+            !hardStopping &&
+            currentSnapshot.resolved.primary == ActivityKind.NONE &&
+            config.privacyAndVisibility.hideWhenIdle
+        ) {
+            hiddenByIdleTimer = true
+            rootFrame?.visibility = View.GONE
+            stopStandbyBreathing()
+            waveformView?.update(Color.GRAY, false)
+        }
+    }
+
+    private val unhideTempRunnable = Runnable {
+        if (hiddenTemporarily) {
+            hiddenTemporarily = false
+            refreshLayoutAndRender()
+        }
+    }
+
+    private val mediaTickRunnable = object : Runnable {
+        override fun run() {
+            if (!attached || !screenInteractive || !expanded) return
+            val media = currentSnapshot.media ?: return
+            if (currentSnapshot.resolved.primary != ActivityKind.MEDIA || !media.isPlaying) return
+            if (!isSeekingMedia) {
+                updateMediaProgressViews(media.estimatedPositionMs(), media.durationMs, media)
+            }
+            mainHandler.postDelayed(this, 1000L)
+        }
+    }
+
+    private val timerTickRunnable = object : Runnable {
+        override fun run() {
+            if (!attached || !screenInteractive) return
+            val timer = currentSnapshot.timer ?: return
+            if (!timer.isRunning) return
+            val remaining = timer.effectiveRemainingMs()
+            if (remaining <= 0L) {
+                rootFrame?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                SmartIslandStateStore.clearTimer()
+                SmartIslandStateStore.updateSystemEvent(
+                    "Timer concluído",
+                    timer.label,
+                    IslandDesignTokens.POWER_CHARGING,
+                )
+                return
+            }
+            refreshLayoutAndRender()
+        }
+    }
+
+    private val snapshotListener: (IslandSnapshot) -> Unit = { snapshot ->
+        mainHandler.post {
+            val prevPrimary = currentSnapshot.resolved.primary
+            currentSnapshot = snapshot
+            hiddenByIdleTimer = false
+
+            val sysEvt = snapshot.systemEvent
+            if (sysEvt != null && sysEvt.timestampMs != lastSystemEventTimestamp) {
+                lastSystemEventTimestamp = sysEvt.timestampMs
+                hiddenTemporarily = false
+                mainHandler.removeCallbacks(systemEventClearRunnable)
+                mainHandler.postDelayed(systemEventClearRunnable, 3500L)
+            }
+
+            val notif = snapshot.notification
+            if (snapshot.resolved.primary == ActivityKind.NOTIFICATION &&
+                notif != null &&
+                notif.timestampMs != lastNotificationTimestamp
+            ) {
+                lastNotificationTimestamp = notif.timestampMs
+                hiddenTemporarily = false
+                if (config.appearance.autoShowOnNotification && !inlineReplyMode) {
+                    expanded = false
+                    launcherMode = false
+                    mainHandler.removeCallbacks(autoShowResetRunnable)
+                    mainHandler.postDelayed(
+                        autoShowResetRunnable,
+                        config.appearance.autoShowDurationMs.coerceIn(1000L, 15000L),
+                    )
+                }
+            } else if (snapshot.resolved.primary != ActivityKind.NOTIFICATION &&
+                prevPrimary == ActivityKind.NOTIFICATION
+            ) {
+                mainHandler.removeCallbacks(autoShowResetRunnable)
+                if (inlineReplyMode) {
+                    exitInlineReplyMode(hideKeyboard = true)
+                }
+            }
+
+            val media = snapshot.media
+            if (config.tools.lyricsEnabled && media != null && media.title.isNotBlank()) {
+                val trackKey = "${media.title.trim().lowercase()}|${media.artist.trim().lowercase()}"
+                if (trackKey != lastLyricsKey) {
+                    lastLyricsKey = trackKey
+                    activeLyrics = null
+                    LrclibLyricsClient.fetchAsync(media.title, media.artist, media.durationMs) { parsed ->
+                        mainHandler.post {
+                            if (lastLyricsKey == trackKey) {
+                                activeLyrics = parsed
+                                refreshLayoutAndRender()
+                            }
+                        }
+                    }
+                }
+            } else {
+                lastLyricsKey = ""
+                activeLyrics = null
+            }
+
+            refreshLayoutAndRender()
+        }
+    }
+
+    fun attach() {
+        mainHandler.post {
+            if (attached) return@post
+            config = SmartIslandConfigStore.load(context)
+            buildViews()
+            val lp = buildLayoutParams(nonTouchable = false)
+            try {
+                windowManager.addView(rootFrame, lp)
+                attached = true
+                initSprings()
+                SmartIslandStateStore.addSnapshotListener(snapshotListener)
+                refreshLayoutAndRender()
+            } catch (_: Throwable) {
+                rootFrame = null
+                rootContainer = null
+                attached = false
+            }
+        }
+    }
+
+    fun detach() {
+        mainHandler.post {
+            mainHandler.removeCallbacks(longPressRunnable)
+            mainHandler.removeCallbacks(autoShowResetRunnable)
+            mainHandler.removeCallbacks(systemEventClearRunnable)
+            mainHandler.removeCallbacks(hardStopCollapseRunnable)
+            mainHandler.removeCallbacks(idleHideRunnable)
+            mainHandler.removeCallbacks(unhideTempRunnable)
+            mainHandler.removeCallbacks(mediaTickRunnable)
+            mainHandler.removeCallbacks(timerTickRunnable)
+            stopStandbyBreathing()
+            unlockScanView?.cancelScan()
+            springX?.cancel()
+            springY?.cancel()
+            springScaleX?.cancel()
+            springScaleY?.cancel()
+            if (inlineReplyMode) {
+                hideSoftKeyboard()
+                inlineReplyMode = false
+            }
+            SmartIslandStateStore.removeSnapshotListener(snapshotListener)
+            val frame = rootFrame
+            if (attached && frame != null) {
+                try {
+                    windowManager.removeViewImmediate(frame)
+                } catch (_: Throwable) {
+                }
+            }
+            rootFrame = null
+            rootContainer = null
+            unlockScanView = null
+            mediaTopStripView = null
+            mediaTopAppIcon = null
+            mediaTopAppName = null
+            personaConstellation = null
+            audioOutputChip = null
+            headerRowView = null
+            companionLeftView = null
+            dotView = null
+            chargingRingView = null
+            micMutedBadge = null
+            privacyDotView = null
+            leadingThumbFrame = null
+            leadingThumbView = null
+            thumbAppBadgeView = null
+            textsColView = null
+            titleView = null
+            subtitleView = null
+            notifGroupBadge = null
+            ledMatrixTickView = null
+            waveformView = null
+            companionRightView = null
+            dragPreviewBanner = null
+            mediaProgressContainer = null
+            mediaLyricsText = null
+            wavySeekBar = null
+            mediaElapsedText = null
+            mediaDurationText = null
+            chargingExpandedBox = null
+            liquidChargeBar = null
+            chargingWattsText = null
+            launcherContainer = null
+            quickPanelContainer = null
+            replyContainer = null
+            replyEditText = null
+            actionsRow = null
+            quickPanelMode = false
+            attached = false
+        }
+    }
+
+    fun refreshConfigAndRedraw() {
+        mainHandler.post {
+            config = SmartIslandConfigStore.load(context)
+            hiddenByIdleTimer = false
+            hiddenTemporarily = false
+            refreshLayoutAndRender()
+        }
+    }
+
+    fun openQuickPanelFromExternal() {
+        mainHandler.post {
+            hiddenByIdleTimer = false
+            hiddenTemporarily = false
+            launcherMode = false
+            inlineReplyMode = false
+            quickPanelMode = true
+            expanded = true
+            refreshLayoutAndRender()
+        }
+    }
+
+    fun setScreenInteractive(interactive: Boolean) {
+        mainHandler.post {
+            screenInteractive = interactive
+            waveformView?.setScreenInteractive(interactive)
+            if (!interactive) {
+                stopStandbyBreathing()
+                unlockScanView?.cancelScan()
+                if (inlineReplyMode) exitInlineReplyMode(hideKeyboard = true)
+            }
+            refreshLayoutAndRender()
+        }
+    }
+
+    fun triggerUnlockScan() {
+        mainHandler.post {
+            if (!attached || !screenInteractive || autoHiddenInExcludedApp) return@post
+            val accent = IslandDesignTokens.personaColor(currentSnapshot.coreState.persona)
+            unlockScanView?.triggerScan(accent)
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildViews() {
+        val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
+
+        val outerFrame = FrameLayout(context).apply {
+            clipToPadding = false
+            clipChildren = true
+            background = islandBackground
+        }
+
+        val scanOverlay = UnlockScanView(context).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
+            visibility = View.GONE
+        }
+
+        val pill = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            setOnTouchListener { _, event ->
+                if (inlineReplyMode || autoHiddenInExcludedApp) return@setOnTouchListener false
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downRawX = event.rawX
+                        downRawY = event.rawY
+                        longPressFired = false
+                        isDragging = true
+                        springX?.cancel()
+                        springY?.cancel()
+                        mainHandler.removeCallbacks(longPressRunnable)
+                        mainHandler.postDelayed(
+                            longPressRunnable,
+                            GestureActionEngine.LONG_PRESS_DURATION_MS,
+                        )
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (!isDragging) return@setOnTouchListener false
+                        val dxDp = (event.rawX - downRawX) / density
+                        val dyDp = (event.rawY - downRawY) / density
+                        if (GestureActionEngine.shouldCancelLongPress(dxDp, dyDp)) {
+                            mainHandler.removeCallbacks(longPressRunnable)
+                        }
+                        if (!config.gestures.slideBlocked) {
+                            val dampedX = (dxDp * 0.28f).coerceIn(-28f, 28f) * density
+                            val dampedY = (dyDp * 0.28f).coerceIn(-22f, 28f) * density
+                            outerFrame.translationX = dampedX
+                            outerFrame.translationY = dampedY
+
+                            if (config.animation.liveDragPreview) {
+                                val dir = GestureActionEngine.previewDragDirection(dxDp, dyDp)
+                                updateLiveDragPreview(dir)
+                            }
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        mainHandler.removeCallbacks(longPressRunnable)
+                        dragPreviewBanner?.visibility = View.GONE
+                        val wasDragging = isDragging
+                        isDragging = false
+                        snapBackSpring()
+                        if (!wasDragging) return@setOnTouchListener false
+                        val dxDp = (event.rawX - downRawX) / density
+                        val dyDp = (event.rawY - downRawY) / density
+                        val dir = GestureActionEngine.classifyDragDelta(dxDp, dyDp, longPressFired)
+                        if (dir != null) {
+                            if (config.gestures.slideBlocked && dir != GestureDirection.TAP) {
+                                Toast.makeText(
+                                    context,
+                                    "Deslize travado — toque para abrir controles",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            } else {
+                                handleGestureDirection(dir)
+                            }
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        mainHandler.removeCallbacks(longPressRunnable)
+                        dragPreviewBanner?.visibility = View.GONE
+                        isDragging = false
+                        snapBackSpring()
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+
+        // Faixa 1 do Card de Mídia Maximizado (Identidade do App + Constelação + Chip de Áudio)
+        val mediaTopStrip = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(0, 0, 0, dp(8))
+        }
+        val topAppIcon = ImageView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
+                marginEnd = dp(6)
+            }
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            clipToOutline = true
+        }
+        val topAppName = TextView(context).apply {
+            setTextColor(Color.parseColor("#E4E4EA"))
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val constellation = PersonaConstellationView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                marginStart = dp(4)
+            }
+            onConstellationClick = {
+                if (config.audioAndAI.micMuted) {
+                    Toast.makeText(
+                        context,
+                        "Microfone silenciado pela ilha.",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    sendCoreVoiceIntent(ACTION_ISLAND_BARGE_IN)
+                }
+            }
+        }
+        val spacerTop = View(context).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(1), 1f)
+        }
+        val outputChip = TextView(context).apply {
+            text = "Alto-falante"
+            setTextColor(Color.parseColor("#F5F5F7"))
+            textSize = 10.5f
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(999).toFloat()
+                setColor(Color.argb(38, 255, 255, 255))
+                setStroke(dp(1), Color.argb(46, 255, 255, 255))
+            }
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                MediaSessionTracker.openAudioOutputSwitcher(context)
+            }
+        }
+        mediaTopStrip.addView(topAppIcon)
+        mediaTopStrip.addView(topAppName)
+        mediaTopStrip.addView(constellation)
+        mediaTopStrip.addView(spacerTop)
+        mediaTopStrip.addView(outputChip)
+
+        // Faixa principal / cabeçalho
+        val headerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val compLeft = View(context).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply {
+                marginEnd = dp(6)
+            }
+            visibility = View.GONE
+        }
+
+        val dot = View(context).apply {
+            val size = dp(10)
+            layoutParams = LinearLayout.LayoutParams(size, size)
+            setOnClickListener {
+                val primary = currentSnapshot.resolved.primary
+                if (primary == ActivityKind.ULTRON_ACTIVE || primary == ActivityKind.ULTRON_CRITICAL) {
+                    if (config.audioAndAI.micMuted) {
+                        Toast.makeText(
+                            context,
+                            "Microfone silenciado pela ilha.",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    } else {
+                        it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        sendCoreVoiceIntent(ACTION_ISLAND_BARGE_IN)
+                    }
+                }
+            }
+        }
+
+        val chargeRing = ChargingRingView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply {
+                marginEnd = dp(6)
+            }
+            visibility = View.GONE
+        }
+
+        val micBadge = ImageView(context).apply {
+            setImageResource(R.drawable.ic_island_mic_off)
+            imageTintList = ColorStateList.valueOf(IslandDesignTokens.PERSONA_ULTRON)
+            contentDescription = "Microfone silenciado"
+            layoutParams = LinearLayout.LayoutParams(dp(13), dp(13)).apply {
+                marginEnd = dp(5)
+            }
+            visibility = View.GONE
+        }
+
+        val privacyDot = View(context).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(5), dp(5)).apply {
+                marginEnd = dp(5)
+            }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(IslandDesignTokens.PERSONA_EDITH)
+            }
+            visibility = View.GONE
+        }
+
+        val thumbFrame = FrameLayout(context).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                marginEnd = dp(8)
+            }
+            visibility = View.GONE
+        }
+        val thumb = ImageView(context).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            clipToOutline = true
+        }
+        val thumbBadge = ImageView(context).apply {
+            layoutParams = FrameLayout.LayoutParams(dp(8), dp(8), Gravity.BOTTOM or Gravity.END)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            visibility = View.GONE
+            clipToOutline = true
+        }
+        thumbFrame.addView(thumb)
+        thumbFrame.addView(thumbBadge)
+
+        val textsCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val titleTv = TextView(context).apply {
+            setTextColor(Color.parseColor("#F5F5F7"))
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+
+        val subtitleTv = TextView(context).apply {
+            setTextColor(Color.parseColor("#B3F5F5F7"))
+            textSize = 11.5f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            visibility = View.GONE
+        }
+
+        val groupBadge = TextView(context).apply {
+            setTextColor(Color.parseColor("#F5F5F7"))
+            textSize = 10f
+            typeface = Typeface.DEFAULT_BOLD
+            fontFeatureSettings = "tnum"
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                marginStart = dp(6)
+            }
+            background = GradientDrawable().apply {
+                cornerRadius = dp(999).toFloat()
+                setColor(Color.argb(42, 255, 255, 255))
+            }
+            visibility = View.GONE
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                SmartIslandStateStore.cycleActiveNotification()
+            }
+        }
+
+        val ledMatrix = LedMatrixTickView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                marginStart = dp(6)
+            }
+            visibility = View.GONE
+        }
+
+        val waveform = MiniWaveformView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(26), dp(15)).apply {
+                marginStart = dp(8)
+            }
+            visibility = View.GONE
+        }
+
+        val compRight = View(context).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply {
+                marginStart = dp(6)
+            }
+            visibility = View.GONE
+        }
+
+        val previewBanner = TextView(context).apply {
+            setTextColor(Color.parseColor("#F5F5F7"))
+            textSize = 10.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(999).toFloat()
+                setColor(Color.parseColor("#24242C"))
+            }
+        }
+
+        textsCol.addView(titleTv)
+        textsCol.addView(subtitleTv)
+        headerRow.addView(compLeft)
+        headerRow.addView(dot)
+        headerRow.addView(chargeRing)
+        headerRow.addView(micBadge)
+        headerRow.addView(privacyDot)
+        headerRow.addView(thumbFrame)
+        headerRow.addView(textsCol)
+        headerRow.addView(groupBadge)
+        headerRow.addView(ledMatrix)
+        headerRow.addView(waveform)
+        headerRow.addView(compRight)
+
+        // Faixa Inferior de Mídia (Letra sincronizada + WavySeekBarView + timestamps tabulares)
+        val mediaProgBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(8), 0, dp(2))
+        }
+        val lyricsTv = TextView(context).apply {
+            setTextColor(Color.parseColor("#E4E4EA"))
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER_HORIZONTAL
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            visibility = View.GONE
+            setPadding(dp(4), 0, dp(4), dp(6))
+        }
+        val seek = WavySeekBarView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(24),
+            )
+            onSeekChanged = { frac ->
+                isSeekingMedia = true
+                val media = currentSnapshot.media
+                if (media != null && media.durationMs > 0L) {
+                    val targetMs = (media.durationMs * frac).toLong()
+                    mediaElapsedText?.text = IslandPriorityQueue.formatMediaDuration(targetMs)
+                }
+            }
+            onSeekCommitted = { frac ->
+                isSeekingMedia = false
+                val media = currentSnapshot.media
+                if (media != null && media.durationMs > 0L) {
+                    val targetMs = (media.durationMs * frac).toLong()
+                    MediaSessionTracker.seekTo(targetMs)
+                }
+            }
+        }
+        val timeRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(4), 0, dp(4), 0)
+        }
+        val elapsedTv = TextView(context).apply {
+            text = "0:00"
+            setTextColor(Color.parseColor("#9C9CA8"))
+            textSize = 10.5f
+            fontFeatureSettings = "tnum"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val durationTv = TextView(context).apply {
+            text = "0:00"
+            setTextColor(Color.parseColor("#9C9CA8"))
+            textSize = 10.5f
+            fontFeatureSettings = "tnum"
+        }
+        timeRow.addView(elapsedTv)
+        timeRow.addView(durationTv)
+        mediaProgBox.addView(lyricsTv)
+        mediaProgBox.addView(seek)
+        mediaProgBox.addView(timeRow)
+
+        // Barra líquida de carregamento expandido + potência em Watts
+        val chargeExpBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(8), 0, dp(2))
+        }
+        val chargeWattsTv = TextView(context).apply {
+            setTextColor(Color.parseColor("#9C9CA8"))
+            textSize = 11f
+            fontFeatureSettings = "tnum"
+            setPadding(0, 0, 0, dp(4))
+        }
+        val liquidBar = LiquidChargeBarView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(8),
+            )
+        }
+        chargeExpBox.addView(chargeWattsTv)
+        chargeExpBox.addView(liquidBar)
+
+        val launcherBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(8), 0, 0)
+        }
+
+        val quickBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(8), 0, 0)
+        }
+
+        val replyBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(8), 0, 0)
+        }
+        val replyInput = EditText(context).apply {
+            hint = "Digite sua resposta..."
+            setTextColor(Color.parseColor("#F5F5F7"))
+            setHintTextColor(Color.parseColor("#71717A"))
+            textSize = 12.5f
+            maxLines = 3
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor("#18181D"))
+                setStroke(dp(1), Color.parseColor("#32323D"))
+            }
+            addTextChangedListener(
+                object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                        if (!bindingDraftText && activeDraftKey.isNotEmpty()) {
+                            DraftReplyStore.saveDraft(activeDraftKey, s?.toString().orEmpty(), context)
+                        }
+                    }
+
+                    override fun afterTextChanged(s: Editable?) {}
+                },
+            )
+        }
+        val replyBtns = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(6), 0, 0)
+        }
+        val cancelReplyBtn = buildPillActionButton("Cancelar", Color.parseColor("#18181D")) {
+            exitInlineReplyMode(hideKeyboard = true)
+            refreshLayoutAndRender()
+        }
+        val sendReplyBtn = buildPillActionButton("Enviar", IslandDesignTokens.PERSONA_ULTRON) {
+            submitInlineReply()
+        }.withStartMargin(8)
+        replyBtns.addView(cancelReplyBtn)
+        replyBtns.addView(sendReplyBtn)
+        replyBox.addView(replyInput)
+        replyBox.addView(replyBtns)
+
+        val actions = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            visibility = View.GONE
+            setPadding(0, dp(8), 0, 0)
+        }
+
+        pill.addView(mediaTopStrip)
+        pill.addView(headerRow)
+        pill.addView(previewBanner)
+        pill.addView(mediaProgBox)
+        pill.addView(chargeExpBox)
+        pill.addView(launcherBox)
+        pill.addView(quickBox)
+        pill.addView(replyBox)
+        pill.addView(actions)
+
+        outerFrame.addView(
+            pill,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        outerFrame.addView(scanOverlay)
+
+        rootFrame = outerFrame
+        rootContainer = pill
+        unlockScanView = scanOverlay
+        mediaTopStripView = mediaTopStrip
+        mediaTopAppIcon = topAppIcon
+        mediaTopAppName = topAppName
+        personaConstellation = constellation
+        audioOutputChip = outputChip
+        headerRowView = headerRow
+        companionLeftView = compLeft
+        dotView = dot
+        chargingRingView = chargeRing
+        micMutedBadge = micBadge
+        privacyDotView = privacyDot
+        leadingThumbFrame = thumbFrame
+        leadingThumbView = thumb
+        thumbAppBadgeView = thumbBadge
+        textsColView = textsCol
+        titleView = titleTv
+        subtitleView = subtitleTv
+        notifGroupBadge = groupBadge
+        ledMatrixTickView = ledMatrix
+        waveformView = waveform
+        companionRightView = compRight
+        dragPreviewBanner = previewBanner
+        mediaProgressContainer = mediaProgBox
+        mediaLyricsText = lyricsTv
+        wavySeekBar = seek
+        mediaElapsedText = elapsedTv
+        mediaDurationText = durationTv
+        chargingExpandedBox = chargeExpBox
+        liquidChargeBar = liquidBar
+        chargingWattsText = chargeWattsTv
+        launcherContainer = launcherBox
+        quickPanelContainer = quickBox
+        replyContainer = replyBox
+        replyEditText = replyInput
+        actionsRow = actions
+    }
+
+    private fun activeSpringProfile(): SpringProfile {
+        val isLandscape =
+            context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        return if (isLandscape) {
+            config.animation.springProfileLandscape
+        } else {
+            config.animation.springProfilePortrait
+        }
+    }
+
+    private fun initSprings() {
+        val view = rootFrame ?: return
+        springX = SpringAnimation(view, DynamicAnimation.TRANSLATION_X, 0f).apply {
+            spring = SpringForce(0f)
+        }
+        springY = SpringAnimation(view, DynamicAnimation.TRANSLATION_Y, 0f).apply {
+            spring = SpringForce(0f)
+        }
+        springScaleX = SpringAnimation(view, DynamicAnimation.SCALE_X, 1f).apply {
+            spring = SpringForce(1f)
+        }
+        springScaleY = SpringAnimation(view, DynamicAnimation.SCALE_Y, 1f).apply {
+            spring = SpringForce(1f)
+        }
+    }
+
+    private fun snapBackSpring() {
+        val profile = activeSpringProfile()
+        val stiffness = profile.stiffness.coerceIn(150f, 1000f)
+        val damping = profile.dampingRatio.coerceIn(0.35f, 1.2f)
+        springX?.apply {
+            spring.stiffness = stiffness
+            spring.dampingRatio = damping
+            start()
+        }
+        springY?.apply {
+            spring.stiffness = stiffness
+            spring.dampingRatio = damping
+            start()
+        }
+    }
+
+    private fun triggerMorphSpring(opening: Boolean) {
+        val frame = rootFrame ?: return
+        val profile = activeSpringProfile()
+        val startScale = if (opening) 0.92f else 1.04f
+        frame.scaleX = startScale
+        frame.scaleY = startScale
+        springScaleX?.apply {
+            spring.stiffness = profile.stiffness
+            spring.dampingRatio = profile.dampingRatio
+            start()
+        }
+        springScaleY?.apply {
+            spring.stiffness = profile.stiffness
+            spring.dampingRatio = profile.dampingRatio
+            start()
+        }
+    }
+
+    private fun updateLiveDragPreview(direction: GestureDirection?) {
+        val banner = dragPreviewBanner ?: return
+        if (direction == null) {
+            banner.visibility = View.GONE
+            return
+        }
+        val arrow = GestureActionEngine.directionArrow(direction)
+        val actionId = GestureActionEngine.actionIdForDirection(direction, config.gestures)
+        val label = GestureActionEngine.actionLabel(actionId)
+        banner.text = "$arrow $label"
+        banner.visibility = View.VISIBLE
+    }
+
+    private fun handleGestureDirection(direction: GestureDirection) {
+        val primary = currentSnapshot.resolved.primary
+        val hasInlineReply = currentSnapshot.notification?.hasInlineReply == true
+        val outcome = GestureActionEngine.resolveGesture(
+            direction = direction,
+            config = config.gestures,
+            primaryKind = primary,
+            isExpanded = expanded,
+            hasInlineReply = hasInlineReply,
+        )
+        if (outcome == GestureOutcome.NONE) return
+
+        rootFrame?.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        hiddenByIdleTimer = false
+        hiddenTemporarily = false
+
+        when (outcome) {
+            GestureOutcome.NONE -> Unit
+            GestureOutcome.TOGGLE_EXPAND -> {
+                expanded = !expanded
+                if (!expanded) {
+                    launcherMode = false
+                    quickPanelMode = false
+                }
+                refreshLayoutAndRender()
+            }
+            GestureOutcome.EXPAND_CARD -> {
+                expanded = true
+                launcherMode = false
+                quickPanelMode = false
+                refreshLayoutAndRender()
+            }
+            GestureOutcome.COLLAPSE -> {
+                expanded = false
+                launcherMode = false
+                quickPanelMode = false
+                refreshLayoutAndRender()
+            }
+            GestureOutcome.OPEN_NOTIFICATION_OR_CORE -> {
+                val notif = currentSnapshot.notification
+                if (notif != null) {
+                    openNotificationTarget(notif)
+                } else {
+                    launchCoreApp()
+                }
+            }
+            GestureOutcome.PLAY_PAUSE -> MediaSessionTracker.togglePlayPause()
+            GestureOutcome.NEXT_TRACK -> MediaSessionTracker.skipToNext()
+            GestureOutcome.PREV_TRACK -> MediaSessionTracker.skipToPrevious()
+            GestureOutcome.DISMISS_NOTIFICATION -> {
+                expanded = false
+                launcherMode = false
+                SmartIslandStateStore.clearNotification(currentSnapshot.notification?.key)
+                SmartIslandStateStore.clearSystemEvent()
+                refreshLayoutAndRender()
+            }
+            GestureOutcome.HIDE_TEMP -> {
+                expanded = false
+                launcherMode = false
+                hiddenTemporarily = true
+                mainHandler.removeCallbacks(unhideTempRunnable)
+                mainHandler.postDelayed(unhideTempRunnable, 15_000L)
+                refreshLayoutAndRender()
+            }
+            GestureOutcome.STOP_ULTRON -> performHardStop()
+            GestureOutcome.ACTIVATE_AI -> {
+                if (config.audioAndAI.micMuted) {
+                    Toast.makeText(
+                        context,
+                        "Microfone silenciado pela ilha.",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    sendCoreVoiceIntent(ACTION_ISLAND_BARGE_IN)
+                }
+            }
+            GestureOutcome.OPEN_LAUNCHER -> {
+                expanded = true
+                launcherMode = true
+                quickPanelMode = false
+                refreshLayoutAndRender()
+            }
+            GestureOutcome.OPEN_HISTORY -> openPluginTab("tools")
+            GestureOutcome.OPEN_QUICK_REPLY -> enterInlineReplyMode()
+            GestureOutcome.OPEN_NOTIFICATION_SHADE ->
+                onGlobalAction?.invoke(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
+            GestureOutcome.LOCK_SCREEN -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    onGlobalAction?.invoke(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
+                }
+            }
+            GestureOutcome.TAKE_SCREENSHOT -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    onGlobalAction?.invoke(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT)
+                }
+            }
+            GestureOutcome.OPEN_QUICK_PANEL -> {
+                expanded = true
+                launcherMode = false
+                quickPanelMode = true
+                refreshLayoutAndRender()
+            }
+            GestureOutcome.TOGGLE_SLIDE_LOCK -> {
+                val nextLocked = !config.gestures.slideBlocked
+                val updated = config.copy(gestures = config.gestures.copy(slideBlocked = nextLocked))
+                config = updated
+                SmartIslandConfigStore.save(context, updated)
+                Toast.makeText(
+                    context,
+                    if (nextLocked) "Deslize travado" else "Deslize liberado",
+                    Toast.LENGTH_SHORT,
+                ).show()
+                refreshLayoutAndRender()
+            }
+            GestureOutcome.START_QUICK_TIMER -> {
+                SmartIslandStateStore.updateTimer(IslandTimerEngine.createTimer(25, "Foco"))
+                expanded = false
+                launcherMode = false
+                quickPanelMode = false
+                refreshLayoutAndRender()
+            }
+        }
+    }
+
+    private fun performHardStop() {
+        hardStopping = true
+        sendCoreVoiceIntent(ACTION_ISLAND_CANCEL)
+        waveformView?.visibility = View.VISIBLE
+        waveformView?.triggerFlatline(350L)
+        titleView?.text = "Interrompido"
+        mainHandler.removeCallbacks(hardStopCollapseRunnable)
+        mainHandler.postDelayed(hardStopCollapseRunnable, 350L)
+    }
+
+    private fun refreshLayoutAndRender() {
+        val frame = rootFrame ?: return
+        val inExcludedApp = currentSnapshot.foregroundPackage.isNotEmpty() &&
+            config.privacyAndVisibility.autoHidePackages.any {
+                it.trim().equals(currentSnapshot.foregroundPackage, ignoreCase = true)
+            }
+
+        if (inExcludedApp && inlineReplyMode) {
+            exitInlineReplyMode(hideKeyboard = true)
+        }
+
+        if (attached) {
+            try {
+                windowManager.updateViewLayout(frame, buildLayoutParams(nonTouchable = inExcludedApp))
+            } catch (_: Throwable) {
+            }
+        }
+        render(currentSnapshot, inExcludedApp)
+        scheduleIdleHideIfNeeded()
+        scheduleMediaTickIfNeeded()
+        scheduleTimerTickIfNeeded()
+    }
+
+    private fun isMicroBubbleMode(): Boolean {
+        val isLandscape =
+            context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        return isLandscape &&
+            !expanded &&
+            !inlineReplyMode &&
+            config.appearance.landscapeMode == LandscapeMode.MICRO_BUBBLE
+    }
+
+    private fun buildLayoutParams(nonTouchable: Boolean): WindowManager.LayoutParams {
+        val type = if (useAccessibilityOverlay) {
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        } else {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        }
+
+        val microBubble = isMicroBubbleMode()
+        val isNotch = config.layout.style == IslandStyle.NOTCH
+        val baseCompactWidth = if (config.layout.cutoutPosition == CutoutPosition.WIDE) {
+            maxOf(config.layout.widthDp, 196)
+        } else {
+            config.layout.widthDp
+        }
+
+        val widthPx = when {
+            microBubble -> dp(38)
+            expanded || inlineReplyMode -> dp(328)
+            else -> dp(baseCompactWidth.coerceIn(112, 290))
+        }
+
+        val gravityResolved = when {
+            microBubble -> Gravity.TOP or Gravity.END
+            config.layout.cutoutPosition == CutoutPosition.LEFT -> Gravity.TOP or Gravity.START
+            config.layout.cutoutPosition == CutoutPosition.RIGHT -> Gravity.TOP or Gravity.END
+            else -> Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        }
+
+        val xPx = when {
+            microBubble -> dp(12)
+            config.layout.cutoutPosition == CutoutPosition.LEFT ||
+                config.layout.cutoutPosition == CutoutPosition.RIGHT ->
+                dp(config.layout.offsetX.coerceAtLeast(0))
+            else -> dp(config.layout.offsetX)
+        }
+
+        val yPx = when {
+            microBubble -> dp(12)
+            isNotch -> 0
+            else -> dp(config.layout.offsetY)
+        }
+
+        var flags = if (inlineReplyMode) {
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        } else {
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        }
+        if (nonTouchable) {
+            flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        }
+
+        val params = WindowManager.LayoutParams(
+            widthPx,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            type,
+            flags,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = gravityResolved
+            x = xPx
+            y = yPx
+            title = "UltronSmartIsland"
+            if (inlineReplyMode) {
+                softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            params.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        return params
+    }
+
+    private fun render(snapshot: IslandSnapshot, inExcludedApp: Boolean) {
+        val frame = rootFrame ?: return
+        val container = rootContainer ?: return
+        val isLandscape =
+            context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val isDeviceLocked = keyguardManager?.isKeyguardLocked == true
+
+        val shouldHideForScreen = !screenInteractive && !config.privacyAndVisibility.showOnLockscreen
+        val shouldHideForLandscape =
+            isLandscape && config.appearance.landscapeMode == LandscapeMode.AUTO_HIDE
+
+        val primaryKind = snapshot.resolved.primary
+        val activeNotif = snapshot.notification
+        val activeSysEvent = if (activeNotif == null) snapshot.systemEvent else null
+        val charging = snapshot.charging
+        val activeTimer = snapshot.timer
+
+        val rawTitle = when {
+            hardStopping -> "Interrompido"
+            expanded && quickPanelMode -> "Painel de Controles"
+            primaryKind == ActivityKind.ULTRON_CRITICAL || primaryKind == ActivityKind.ULTRON_ACTIVE ->
+                snapshot.coreState.title
+            primaryKind == ActivityKind.NOTIFICATION && activeNotif != null ->
+                activeNotif.title.ifBlank { activeNotif.appLabel }
+            primaryKind == ActivityKind.NOTIFICATION && activeSysEvent != null ->
+                activeSysEvent.title
+            primaryKind == ActivityKind.TIMER && activeTimer != null ->
+                "${activeTimer.label} · ${IslandTimerEngine.formatRemaining(activeTimer.effectiveRemainingMs())}"
+            primaryKind == ActivityKind.MEDIA -> snapshot.media?.title ?: "Mídia"
+            charging != null && charging.mode == PowerAlertMode.CHARGING ->
+                "Carregando ${charging.batteryPct}%"
+            charging != null && charging.mode == PowerAlertMode.LOW_BATTERY ->
+                "Bateria ${charging.batteryPct}%"
+            else -> snapshot.coreState.title
+        }
+        val rawSubtitle = when {
+            expanded && quickPanelMode -> "Atalhos rápidos do dispositivo"
+            primaryKind == ActivityKind.ULTRON_CRITICAL || primaryKind == ActivityKind.ULTRON_ACTIVE ->
+                snapshot.coreState.subtitle
+            primaryKind == ActivityKind.NOTIFICATION && activeNotif != null ->
+                activeNotif.text.ifBlank { activeNotif.appLabel }
+            primaryKind == ActivityKind.NOTIFICATION && activeSysEvent != null ->
+                activeSysEvent.subtitle
+            primaryKind == ActivityKind.TIMER && activeTimer != null ->
+                if (activeTimer.isRunning) "Timer em andamento" else "Timer pausado"
+            primaryKind == ActivityKind.MEDIA -> snapshot.media?.artist ?: ""
+            charging != null && charging.mode == PowerAlertMode.CHARGING && charging.watts > 0.5f ->
+                String.format(Locale.getDefault(), "%.1f W ativos", charging.watts)
+            else -> snapshot.coreState.subtitle
+        }
+        val appLabel = when {
+            expanded && quickPanelMode -> "Controles"
+            primaryKind == ActivityKind.NOTIFICATION && activeNotif != null -> activeNotif.appLabel
+            primaryKind == ActivityKind.NOTIFICATION && activeSysEvent != null -> "Sistema"
+            primaryKind == ActivityKind.TIMER -> "Timer"
+            primaryKind == ActivityKind.MEDIA -> "Mídia em reprodução"
+            else -> "U.L.T.R.O.N."
+        }
+
+        val lockDecision = IslandPriorityQueue.formatForLockscreen(
+            title = rawTitle,
+            subtitle = rawSubtitle,
+            appLabel = appLabel,
+            isDeviceLocked = isDeviceLocked,
+            privacy = config.privacyAndVisibility.lockscreenPrivacy,
+            showOnLockscreen = config.privacyAndVisibility.showOnLockscreen,
+        )
+
+        if (inExcludedApp) {
+            frame.animate().cancel()
+            if (!autoHiddenInExcludedApp) {
+                autoHiddenInExcludedApp = true
+                expanded = false
+                launcherMode = false
+                stopStandbyBreathing()
+                waveformView?.update(Color.GRAY, false)
+                frame.animate()
+                    .alpha(0f)
+                    .scaleX(0.6f)
+                    .scaleY(0.6f)
+                    .setDuration(180L)
+                    .withEndAction {
+                        if (autoHiddenInExcludedApp) {
+                            frame.visibility = View.INVISIBLE
+                        }
+                    }
+                    .start()
+            } else {
+                frame.alpha = 0f
+                frame.scaleX = 0.6f
+                frame.scaleY = 0.6f
+                frame.visibility = View.INVISIBLE
+            }
+            return
+        }
+
+        frame.animate().cancel()
+        if (shouldHideForScreen ||
+            shouldHideForLandscape ||
+            hiddenByIdleTimer ||
+            hiddenTemporarily ||
+            !lockDecision.visible
+        ) {
+            autoHiddenInExcludedApp = false
+            frame.visibility = View.GONE
+            frame.alpha = 1f
+            frame.scaleX = 1f
+            frame.scaleY = 1f
+            stopStandbyBreathing()
+            waveformView?.update(Color.GRAY, false)
+            return
+        }
+
+        frame.visibility = View.VISIBLE
+        if (autoHiddenInExcludedApp) {
+            autoHiddenInExcludedApp = false
+            frame.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(180L)
+                .withEndAction {
+                    frame.alpha = 1f
+                    frame.scaleX = 1f
+                    frame.scaleY = 1f
+                }
+                .start()
+        } else if (lastRenderedExpanded != expanded) {
+            lastRenderedExpanded = expanded
+            triggerMorphSpring(opening = expanded)
+        } else {
+            frame.alpha = 1f
+            frame.scaleX = 1f
+            frame.scaleY = 1f
+        }
+
+        val microBubble = isMicroBubbleMode()
+        val isNotch = config.layout.style == IslandStyle.NOTCH && !microBubble
+        val media = snapshot.media
+        val mediaPaused = primaryKind == ActivityKind.MEDIA && media != null && !media.isPlaying
+
+        val preset = config.appearance.themePreset
+        val sysAccent = if (preset == IslandThemePreset.SYSTEM_ACCENT) {
+            IslandDesignTokens.readAndroidSystemAccent(context)
+        } else {
+            null
+        }
+        val themePalette = IslandDesignTokens.resolveThemePalette(
+            presetId = preset.name,
+            persona = snapshot.coreState.persona,
+            systemAccentColor = sysAccent,
+        )
+        val personaAccent = if (preset == IslandThemePreset.OBSIDIAN) {
+            IslandDesignTokens.personaColor(snapshot.coreState.persona)
+        } else {
+            themePalette.primaryAccent
+        }
+        val accentColor = when {
+            primaryKind == ActivityKind.MEDIA ->
+                media?.dominantColor ?: personaAccent
+            primaryKind == ActivityKind.NOTIFICATION && activeSysEvent != null ->
+                activeSysEvent.accentColor
+            primaryKind == ActivityKind.TIMER ->
+                themePalette.primaryAccent
+            charging != null && charging.mode == PowerAlertMode.CHARGING ->
+                SystemEventMonitor.parseColorSafe(
+                    config.tools.chargingColor,
+                    IslandDesignTokens.POWER_CHARGING,
+                )
+            charging != null && charging.mode == PowerAlertMode.LOW_BATTERY ->
+                SystemEventMonitor.parseColorSafe(
+                    config.tools.lowBatteryColor,
+                    IslandDesignTokens.POWER_LOW_BATTERY,
+                )
+            charging != null && charging.mode == PowerAlertMode.POWER_SAVER ->
+                IslandDesignTokens.POWER_SAVER_AMBER
+            else -> personaAccent
+        }
+
+        val rightGlowColor = when {
+            primaryKind == ActivityKind.MEDIA && media != null -> media.secondaryColor
+            preset != IslandThemePreset.OBSIDIAN -> themePalette.secondaryAccent
+            else -> personaAccent
+        }
+
+        val surfaceColor = when {
+            config.appearance.syncBackgroundWithUltronTheme ->
+                blendColors(IslandDesignTokens.OBSIDIAN_SURFACE, personaAccent, 0.16f)
+            preset != IslandThemePreset.OBSIDIAN ->
+                themePalette.surfaceColor
+            config.appearance.obsidianSurfaceEnabled ->
+                IslandDesignTokens.OBSIDIAN_SURFACE
+            else ->
+                SystemEventMonitor.parseColorSafe(
+                    config.appearance.backgroundColor,
+                    IslandDesignTokens.OBSIDIAN_SURFACE,
+                )
+        }
+        val surfaceAlpha = if (config.appearance.obsidianSurfaceEnabled) {
+            (config.appearance.opacity * 0.95f).coerceIn(0.50f, 0.98f)
+        } else {
+            config.appearance.opacity.coerceIn(0.50f, 1.0f)
+        }
+        val hairlineColor = if (mediaPaused) IslandDesignTokens.GLASS_WHITE_NEUTRAL else accentColor
+        val hairlineAlpha = when {
+            mediaPaused -> IslandDesignTokens.HAIRLINE_ALPHA_PAUSED
+            primaryKind == ActivityKind.NONE -> 0.18f
+            else -> IslandDesignTokens.HAIRLINE_ALPHA_ACTIVE
+        }
+        val radiusPx = dp(config.layout.cornerRadiusDp).toFloat()
+        val camouflageCutout = !expanded &&
+            !microBubble &&
+            !isNotch &&
+            config.layout.cutoutPosition == CutoutPosition.CENTER &&
+            config.appearance.obsidianSurfaceEnabled
+
+        islandBackground.configure(
+            surfaceColor = surfaceColor,
+            surfaceAlphaFraction = surfaceAlpha,
+            leftGlowColor = accentColor,
+            rightGlowColor = rightGlowColor,
+            glowEnabled = config.appearance.glowBorderEnabled && config.appearance.ambientGlowEnabled && !mediaPaused,
+            hairlineColor = hairlineColor,
+            hairlineAlphaFraction = hairlineAlpha,
+            cornerRadiusPx = radiusPx,
+            isNotch = isNotch,
+            isOval = microBubble,
+            camouflageCutout = camouflageCutout,
+            density = context.resources.displayMetrics.density,
+        )
+        frame.elevation = dp(config.appearance.shadowElevationDp).toFloat()
+
+        if (microBubble) {
+            stopStandbyBreathing()
+            container.minimumHeight = dp(38)
+            container.setPadding(0, 0, 0, 0)
+            mediaTopStripView?.visibility = View.GONE
+            headerRowView?.gravity = Gravity.CENTER
+            companionLeftView?.visibility = View.GONE
+            dotView?.visibility = View.VISIBLE
+            dotView?.layoutParams = LinearLayout.LayoutParams(dp(12), dp(12))
+            chargingRingView?.visibility = View.GONE
+            micMutedBadge?.visibility = View.GONE
+            privacyDotView?.visibility = View.GONE
+            leadingThumbFrame?.visibility = View.GONE
+            textsColView?.visibility = View.GONE
+            notifGroupBadge?.visibility = View.GONE
+            ledMatrixTickView?.visibility = View.GONE
+            waveformView?.visibility = View.GONE
+            waveformView?.update(accentColor, false)
+            companionRightView?.visibility = View.GONE
+            mediaProgressContainer?.visibility = View.GONE
+            chargingExpandedBox?.visibility = View.GONE
+            launcherContainer?.visibility = View.GONE
+            quickPanelContainer?.visibility = View.GONE
+            replyContainer?.visibility = View.GONE
+            actionsRow?.visibility = View.GONE
+            dotView?.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(accentColor)
+            }
+            return
+        }
+
+        val vertPad = dp(if (isNotch) 8 else 6)
+        val horizPad = dp(if (expanded) 14 else 11)
+        container.minimumHeight = dp(config.layout.heightDp)
+        container.setPadding(
+            horizPad,
+            if (isNotch) dp(10) else vertPad,
+            horizPad,
+            vertPad,
+        )
+
+        // Faixa 1 do Card Maximizado de Mídia
+        if (expanded &&
+            !launcherMode &&
+            !quickPanelMode &&
+            !inlineReplyMode &&
+            primaryKind == ActivityKind.MEDIA &&
+            media != null &&
+            !lockDecision.hideActions
+        ) {
+            mediaTopStripView?.visibility = View.VISIBLE
+            mediaTopAppName?.text = resolveAppShortLabel(media.packageName)
+            personaConstellation?.setActivePersona(snapshot.coreState.persona)
+            audioOutputChip?.text = media.outputDeviceName
+            val cachedIcon = AppIconCache.getCachedBitmap(media.packageName)
+            if (cachedIcon != null) {
+                mediaTopAppIcon?.setImageBitmap(cachedIcon)
+                applyCircularOutline(mediaTopAppIcon, dp(5).toFloat())
+            } else {
+                AppIconCache.loadBitmapAsync(context, media.packageName, 48) { bmp ->
+                    if (bmp != null) {
+                        mediaTopAppIcon?.setImageBitmap(bmp)
+                        applyCircularOutline(mediaTopAppIcon, dp(5).toFloat())
+                    }
+                }
+            }
+        } else {
+            mediaTopStripView?.visibility = View.GONE
+        }
+
+        headerRowView?.gravity = Gravity.CENTER_VERTICAL
+        textsColView?.visibility = View.VISIBLE
+
+        val showChargingMini = charging != null &&
+            (charging.mode == PowerAlertMode.CHARGING ||
+                charging.mode == PowerAlertMode.LOW_BATTERY ||
+                charging.mode == PowerAlertMode.POWER_SAVER) &&
+            (primaryKind == ActivityKind.NONE ||
+                (primaryKind == ActivityKind.NOTIFICATION && activeNotif == null && activeSysEvent != null))
+
+        val thumbSizeDp = if (expanded && primaryKind == ActivityKind.MEDIA) 56 else if (expanded) 42 else 20
+        val thumbCornerDp = if (expanded && primaryKind == ActivityKind.MEDIA) 14 else 6
+        val thumbBitmap = when (primaryKind) {
+            ActivityKind.MEDIA -> media?.albumArt
+            ActivityKind.NOTIFICATION -> activeNotif?.appIcon
+            else -> null
+        }
+
+        if (thumbBitmap != null && !thumbBitmap.isRecycled) {
+            stopStandbyBreathing()
+            dotView?.visibility = View.GONE
+            chargingRingView?.visibility = View.GONE
+            leadingThumbFrame?.apply {
+                visibility = View.VISIBLE
+                layoutParams = LinearLayout.LayoutParams(dp(thumbSizeDp), dp(thumbSizeDp)).apply {
+                    marginEnd = dp(9)
+                }
+            }
+            leadingThumbView?.apply {
+                setImageBitmap(thumbBitmap)
+                colorFilter = if (mediaPaused) pausedArtFilter else null
+                applyCircularOutline(this, dp(thumbCornerDp).toFloat())
+            }
+            if (primaryKind == ActivityKind.MEDIA && media != null && !expanded) {
+                val appBadgeBmp = AppIconCache.getCachedBitmap(media.packageName)
+                if (appBadgeBmp != null) {
+                    thumbAppBadgeView?.visibility = View.VISIBLE
+                    thumbAppBadgeView?.setImageBitmap(appBadgeBmp)
+                    applyCircularOutline(thumbAppBadgeView, dp(4).toFloat())
+                } else {
+                    thumbAppBadgeView?.visibility = View.GONE
+                    AppIconCache.loadBitmapAsync(context, media.packageName, 36) { bmp ->
+                        if (bmp != null && !expanded && currentSnapshot.resolved.primary == ActivityKind.MEDIA) {
+                            thumbAppBadgeView?.visibility = View.VISIBLE
+                            thumbAppBadgeView?.setImageBitmap(bmp)
+                            applyCircularOutline(thumbAppBadgeView, dp(4).toFloat())
+                        }
+                    }
+                }
+            } else {
+                thumbAppBadgeView?.visibility = View.GONE
+            }
+        } else if (showChargingMini) {
+            stopStandbyBreathing()
+            leadingThumbFrame?.visibility = View.GONE
+            dotView?.visibility = View.GONE
+            chargingRingView?.apply {
+                visibility = View.VISIBLE
+                update(
+                    pct = charging!!.batteryPct,
+                    accentColor = accentColor,
+                    showBolt = charging.mode == PowerAlertMode.CHARGING,
+                    lowBatteryPulse = charging.mode == PowerAlertMode.LOW_BATTERY,
+                    screenInteractive = screenInteractive,
+                )
+            }
+        } else {
+            chargingRingView?.visibility = View.GONE
+            leadingThumbFrame?.visibility = View.GONE
+            dotView?.apply {
+                visibility = View.VISIBLE
+                val dotDp = if (primaryKind == ActivityKind.ULTRON_ACTIVE || primaryKind == ActivityKind.ULTRON_CRITICAL) 12 else 10
+                layoutParams = LinearLayout.LayoutParams(dp(dotDp), dp(dotDp)).apply {
+                    marginEnd = dp(8)
+                }
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(accentColor)
+                }
+            }
+            if ((primaryKind == ActivityKind.NONE || primaryKind == ActivityKind.ULTRON_ACTIVE) && screenInteractive) {
+                startStandbyBreathing()
+            } else {
+                stopStandbyBreathing()
+            }
+        }
+
+        micMutedBadge?.visibility = if (config.audioAndAI.micMuted) View.VISIBLE else View.GONE
+        val coreMode = snapshot.coreState.mode
+        privacyDotView?.visibility =
+            if (!config.audioAndAI.micMuted &&
+                (primaryKind == ActivityKind.ULTRON_ACTIVE || primaryKind == ActivityKind.ULTRON_CRITICAL) &&
+                coreMode == IslandMode.LISTENING
+            ) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
+
+        titleView?.apply {
+            text = if (launcherMode) "Atalhos rápidos" else lockDecision.title
+            textSize = if (expanded && primaryKind == ActivityKind.MEDIA) 15f else 13f
+        }
+        subtitleView?.apply {
+            text = if (launcherMode) "Toque em um app para abrir" else lockDecision.subtitle
+            textSize = if (expanded && primaryKind == ActivityKind.MEDIA) 13f else 11.5f
+            visibility = if (expanded || primaryKind != ActivityKind.NONE) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
+        }
+
+        // Badge de agrupamento de notificações (ex.: 1/3)
+        val notifTotal = snapshot.activeNotifications.size
+        if (primaryKind == ActivityKind.NOTIFICATION && activeNotif != null && notifTotal > 1 && !lockDecision.hideActions) {
+            notifGroupBadge?.apply {
+                visibility = View.VISIBLE
+                text = "${snapshot.activeNotificationIndex + 1}/$notifTotal"
+            }
+        } else {
+            notifGroupBadge?.visibility = View.GONE
+        }
+
+        // Matriz LED 5x7 em standby / carregamento
+        if (!expanded && showChargingMini && config.appearance.ledMatrixStandbyEnabled) {
+            ledMatrixTickView?.apply {
+                visibility = View.VISIBLE
+                update("${charging!!.batteryPct}%", accentColor)
+            }
+        } else {
+            ledMatrixTickView?.visibility = View.GONE
+        }
+
+        // Equalizador 5 barras no estado minimizado e IA ativa
+        val aiAudioActive = primaryKind == ActivityKind.ULTRON_ACTIVE &&
+            (coreMode == IslandMode.LISTENING || coreMode == IslandMode.SPEAKING)
+        if (!hardStopping && !launcherMode && !lockDecision.hideActions) {
+            if (primaryKind == ActivityKind.MEDIA && media != null && !expanded) {
+                waveformView?.visibility = View.VISIBLE
+                waveformView?.update(accentColor, media.isPlaying && screenInteractive)
+            } else if (aiAudioActive) {
+                waveformView?.visibility = View.VISIBLE
+                waveformView?.update(accentColor, screenInteractive)
+            } else {
+                waveformView?.visibility = View.GONE
+                waveformView?.update(accentColor, false)
+            }
+        } else if (!hardStopping) {
+            waveformView?.visibility = View.GONE
+            waveformView?.update(accentColor, false)
+        }
+
+        // Companion Bubble em Modo Split (posicionável Esquerda ou Direita)
+        val secondary = snapshot.resolved.secondary
+        if (config.audioAndAI.splitModeEnabled && secondary != ActivityKind.NONE && !expanded) {
+            val secColor = when (secondary) {
+                ActivityKind.MEDIA -> snapshot.media?.dominantColor ?: IslandDesignTokens.PERSONA_JARVIS
+                ActivityKind.NOTIFICATION -> Color.rgb(245, 158, 11)
+                else -> personaAccent
+            }
+            val secBg = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(secColor)
+                setStroke(dp(1), Color.argb(120, 255, 255, 255))
+            }
+            if (config.layout.companionBubbleSide == CompanionSide.LEFT) {
+                companionLeftView?.apply {
+                    visibility = View.VISIBLE
+                    background = secBg
+                }
+                companionRightView?.visibility = View.GONE
+            } else {
+                companionRightView?.apply {
+                    visibility = View.VISIBLE
+                    background = secBg
+                }
+                companionLeftView?.visibility = View.GONE
+            }
+        } else {
+            companionLeftView?.visibility = View.GONE
+            companionRightView?.visibility = View.GONE
+        }
+
+        // Faixa 3 do Card Maximizado de Mídia (Letras + WavySeekBarView + timestamps)
+        if (expanded &&
+            !launcherMode &&
+            !quickPanelMode &&
+            !inlineReplyMode &&
+            primaryKind == ActivityKind.MEDIA &&
+            media != null &&
+            !lockDecision.hideActions
+        ) {
+            mediaProgressContainer?.visibility = View.VISIBLE
+            updateMediaProgressViews(media.estimatedPositionMs(), media.durationMs, media)
+        } else {
+            mediaProgressContainer?.visibility = View.GONE
+        }
+
+        // Cartão expandido de energia
+        if (expanded &&
+            !launcherMode &&
+            !quickPanelMode &&
+            !inlineReplyMode &&
+            charging != null &&
+            (primaryKind == ActivityKind.NONE || showChargingMini) &&
+            charging.mode != PowerAlertMode.NORMAL
+        ) {
+            chargingExpandedBox?.visibility = View.VISIBLE
+            val wattsPart = if (charging.watts > 0.5f) {
+                String.format(Locale.getDefault(), " · %.1f W", charging.watts)
+            } else {
+                ""
+            }
+            chargingWattsText?.text = "Bateria em ${charging.batteryPct}%$wattsPart"
+            liquidChargeBar?.update(
+                pct = charging.batteryPct,
+                accentColor = accentColor,
+                charging = charging.isCharging,
+                screenInteractive = screenInteractive,
+            )
+        } else {
+            chargingExpandedBox?.visibility = View.GONE
+        }
+
+        val lBox = launcherContainer
+        if (lBox != null) {
+            lBox.removeAllViews()
+            if (expanded && launcherMode && !quickPanelMode && !inlineReplyMode && !lockDecision.hideActions) {
+                lBox.visibility = View.VISIBLE
+                populateLauncherTray(lBox, snapshot)
+            } else {
+                lBox.visibility = View.GONE
+            }
+        }
+
+        val qBox = quickPanelContainer
+        if (qBox != null) {
+            qBox.removeAllViews()
+            if (expanded && quickPanelMode && !launcherMode && !inlineReplyMode && !lockDecision.hideActions) {
+                qBox.visibility = View.VISIBLE
+                populateQuickPanel(qBox, accentColor)
+            } else {
+                qBox.visibility = View.GONE
+            }
+        }
+
+        replyContainer?.visibility = if (inlineReplyMode) View.VISIBLE else View.GONE
+
+        val row = actionsRow
+        if (row != null) {
+            row.removeAllViews()
+            if (expanded && !inlineReplyMode && !lockDecision.hideActions) {
+                row.visibility = View.VISIBLE
+                if (quickPanelMode) {
+                    row.addView(buildPillActionButton("Apps", Color.parseColor("#24242C")) {
+                        quickPanelMode = false
+                        launcherMode = true
+                        refreshLayoutAndRender()
+                    })
+                    row.addView(buildPillActionButton("Fechar", Color.parseColor("#18181D")) {
+                        quickPanelMode = false
+                        expanded = false
+                        refreshLayoutAndRender()
+                    }.withStartMargin(6))
+                } else if (launcherMode) {
+                    row.addView(buildPillActionButton("Histórico", Color.parseColor("#24242C")) {
+                        openPluginTab("tools")
+                    })
+                    row.addView(buildPillActionButton("Voltar", Color.parseColor("#18181D")) {
+                        launcherMode = false
+                        refreshLayoutAndRender()
+                    }.withStartMargin(6))
+                } else {
+                    populateExpandedActions(row, snapshot, primaryKind)
+                }
+            } else {
+                row.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun applyCircularOutline(view: View?, radiusPx: Float) {
+        if (view == null) return
+        view.clipToOutline = true
+        view.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(v: View, outline: Outline) {
+                outline.setRoundRect(0, 0, v.width, v.height, radiusPx)
+            }
+        }
+    }
+
+    private fun startStandbyBreathing() {
+        val target = dotView ?: return
+        if (breathingAnimator?.isRunning == true) return
+        breathingAnimator = ObjectAnimator.ofPropertyValuesHolder(
+            target,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.88f, 1.18f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.88f, 1.18f),
+            PropertyValuesHolder.ofFloat(View.ALPHA, 0.65f, 1.0f),
+        ).apply {
+            duration = 1600L
+            repeatCount = ObjectAnimator.INFINITE
+            repeatMode = ObjectAnimator.REVERSE
+            start()
+        }
+    }
+
+    private fun stopStandbyBreathing() {
+        breathingAnimator?.cancel()
+        breathingAnimator = null
+        dotView?.apply {
+            scaleX = 1f
+            scaleY = 1f
+            alpha = 1f
+        }
+    }
+
+    private fun populateLauncherTray(box: LinearLayout, snapshot: IslandSnapshot) {
+        val candidates = linkedSetOf<String>()
+        config.tools.launcherApps.take(6).forEach { candidates.add(it) }
+        snapshot.recentApps.take(4).forEach { candidates.add(it) }
+
+        val packages = candidates.take(8)
+        if (packages.isEmpty()) {
+            box.addView(TextView(context).apply {
+                text = "Escolha seus favoritos na aba Ajustes."
+                setTextColor(Color.parseColor("#9C9CA8"))
+                textSize = 11.5f
+            })
+            return
+        }
+
+        val chunked = packages.chunked(3)
+        for ((rowIdx, group) in chunked.withIndex()) {
+            val line = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                if (rowIdx > 0) setPadding(0, dp(6), 0, 0)
+            }
+            for ((colIdx, pkg) in group.withIndex()) {
+                val label = resolveAppShortLabel(pkg)
+                val btn = buildPillActionButton(label, Color.parseColor("#1E1E26")) {
+                    launchAppPackage(pkg)
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        1f,
+                    ).apply {
+                        if (colIdx > 0) marginStart = dp(6)
+                    }
+                    gravity = Gravity.CENTER
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                line.addView(btn)
+            }
+            box.addView(line)
+        }
+    }
+
+    private fun resolveAppShortLabel(pkg: String): String {
+        return try {
+            val ai = context.packageManager.getApplicationInfo(pkg, 0)
+            context.packageManager.getApplicationLabel(ai).toString()
+        } catch (_: Throwable) {
+            pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+        }
+    }
+
+    private fun launchAppPackage(pkg: String) {
+        expanded = false
+        launcherMode = false
+        SmartIslandStateStore.recordRecentApp(pkg)
+        refreshLayoutAndRender()
+        try {
+            val launch = context.packageManager.getLaunchIntentForPackage(pkg)
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(launch)
+            } else {
+                Toast.makeText(context, "App $pkg não encontrado.", Toast.LENGTH_SHORT).show()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun populateQuickPanel(box: LinearLayout, accentColor: Int) {
+        val status = CrestQuickPanelHelper.readSnapshot(context)
+
+        // Linha 1: Conectividade & Modos
+        val row1 = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val activeBg = IslandDesignTokens.withAlphaFraction(accentColor, 0.34f)
+        val idleBg = Color.parseColor("#1E1E26")
+
+        row1.addView(buildPillActionButton(
+            if (status.wifiConnected) "Wi-Fi ✓" else "Wi-Fi",
+            if (status.wifiConnected) activeBg else idleBg,
+        ) {
+            CrestQuickPanelHelper.openWifiPanel(context)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            gravity = Gravity.CENTER
+            maxLines = 1
+        })
+        row1.addView(buildPillActionButton(
+            if (status.bluetoothEnabled) "BT (${status.bondedBtCount})" else "BT Off",
+            if (status.bluetoothEnabled) activeBg else idleBg,
+        ) {
+            CrestQuickPanelHelper.openBluetoothSettings(context)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(6)
+            }
+            gravity = Gravity.CENTER
+            maxLines = 1
+        })
+        row1.addView(buildPillActionButton(
+            if (status.dndEnabled) "DND On" else "DND",
+            if (status.dndEnabled) activeBg else idleBg,
+        ) {
+            CrestQuickPanelHelper.toggleOrOpenDnd(context)
+            refreshLayoutAndRender()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(6)
+            }
+            gravity = Gravity.CENTER
+            maxLines = 1
+        })
+        box.addView(row1)
+
+        val row1b = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        row1b.addView(buildPillActionButton(
+            if (status.airplaneModeOn) "Avião On" else "Avião",
+            if (status.airplaneModeOn) activeBg else idleBg,
+        ) {
+            CrestQuickPanelHelper.openAirplaneSettings(context)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            gravity = Gravity.CENTER
+            maxLines = 1
+        })
+        row1b.addView(buildPillActionButton(
+            if (status.nightModeOn) "Noturno On" else "Noturno",
+            if (status.nightModeOn) activeBg else idleBg,
+        ) {
+            CrestQuickPanelHelper.openNightDisplaySettings(context)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(6)
+            }
+            gravity = Gravity.CENTER
+            maxLines = 1
+        })
+        row1b.addView(buildPillActionButton(
+            if (config.gestures.slideBlocked) "Destravar" else "Travar",
+            if (config.gestures.slideBlocked) activeBg else idleBg,
+        ) {
+            val nextLocked = !config.gestures.slideBlocked
+            val updated = config.copy(gestures = config.gestures.copy(slideBlocked = nextLocked))
+            config = updated
+            SmartIslandConfigStore.save(context, updated)
+            refreshLayoutAndRender()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(6)
+            }
+            gravity = Gravity.CENTER
+            maxLines = 1
+        })
+        box.addView(row1b)
+
+        // Linha 2: Volume de Mídia + Brilho
+        val volRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        val volLabel = TextView(context).apply {
+            text = "Vol ${status.mediaVolumePct}%"
+            setTextColor(Color.parseColor("#B3F5F5F7"))
+            textSize = 10.5f
+            fontFeatureSettings = "tnum"
+            layoutParams = LinearLayout.LayoutParams(dp(56), LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        val volSeek = SeekBar(context).apply {
+            max = 100
+            progress = status.mediaVolumePct
+            progressTintList = ColorStateList.valueOf(accentColor)
+            thumbTintList = ColorStateList.valueOf(accentColor)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        volLabel.text = "Vol $progress%"
+                        CrestQuickPanelHelper.setStreamVolumePercent(
+                            context,
+                            AudioManager.STREAM_MUSIC,
+                            progress,
+                        )
+                    }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        val brightBtn = buildPillActionButton("Brilho ${status.brightnessPct}%", idleBg) {
+            val next = if (status.brightnessPct >= 75) 35 else 80
+            CrestQuickPanelHelper.setBrightnessOrOpenSettings(context, next)
+            refreshLayoutAndRender()
+        }.withStartMargin(6)
+        volRow.addView(volLabel)
+        volRow.addView(volSeek)
+        volRow.addView(brightBtn)
+        box.addView(volRow)
+
+        // Linha 3: Timer Foco + Arquivos & Armazenamento
+        val timerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        listOf(5, 15, 25).forEachIndexed { idx, mins ->
+            timerRow.addView(buildPillActionButton("⏱ ${mins}m", idleBg) {
+                SmartIslandStateStore.updateTimer(IslandTimerEngine.createTimer(mins, "Foco"))
+                quickPanelMode = false
+                expanded = false
+                refreshLayoutAndRender()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx > 0) marginStart = dp(6)
+                }
+                gravity = Gravity.CENTER
+                maxLines = 1
+            })
+        }
+        timerRow.addView(buildPillActionButton("Arquivos", idleBg) {
+            CrestQuickPanelHelper.openStorageExplorer(context)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.2f).apply {
+                marginStart = dp(6)
+            }
+            gravity = Gravity.CENTER
+            maxLines = 1
+        })
+        box.addView(timerRow)
+
+        box.addView(TextView(context).apply {
+            text = status.storageSummary
+            setTextColor(Color.parseColor("#9C9CA8"))
+            textSize = 10f
+            fontFeatureSettings = "tnum"
+            setPadding(dp(2), dp(4), dp(2), 0)
+        })
+
+        // Linha 4: Prateleira de Clipboard (opt-in, somente memória)
+        if (config.tools.clipboardShelfEnabled) {
+            val clips = IslandClipboardShelf.items().take(3)
+            if (clips.isNotEmpty()) {
+                val clipRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(6), 0, 0)
+                }
+                clips.forEachIndexed { idx, item ->
+                    val preview = item.text.replace('\n', ' ').take(16)
+                    clipRow.addView(buildPillActionButton(preview, idleBg) {
+                        IslandClipboardShelf.copyToSystemClipboard(context, item.text)
+                        Toast.makeText(context, "Copiado da prateleira.", Toast.LENGTH_SHORT).show()
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            if (idx > 0) marginStart = dp(4)
+                        }
+                        gravity = Gravity.CENTER
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                }
+                clipRow.addView(buildPillActionButton("Limpar", Color.parseColor("#24242C")) {
+                    IslandClipboardShelf.clear()
+                    refreshLayoutAndRender()
+                }.withStartMargin(4))
+                box.addView(clipRow)
+            }
+        }
+    }
+
+    private fun populateExpandedActions(
+        row: LinearLayout,
+        snapshot: IslandSnapshot,
+        primaryKind: ActivityKind,
+    ) {
+        when (primaryKind) {
+            ActivityKind.MEDIA -> {
+                val media = snapshot.media
+                val customLabel = media?.customActionLabel
+                if (!customLabel.isNullOrBlank()) {
+                    row.addView(
+                        buildPillActionButton(customLabel, Color.argb(46, 255, 255, 255)) {
+                            MediaSessionTracker.triggerPrimaryCustomAction()
+                        },
+                    )
+                }
+                row.addView(
+                    buildPillIconButton(
+                        R.drawable.ic_island_prev,
+                        "Faixa anterior",
+                        Color.argb(38, 255, 255, 255),
+                    ) {
+                        MediaSessionTracker.skipToPrevious()
+                    }.withStartMargin(if (row.childCount > 0) 6 else 0),
+                )
+                row.addView(
+                    buildCircularGlassPlayButton(
+                        isPlaying = media?.isPlaying == true,
+                        accentColor = media?.dominantColor ?: IslandDesignTokens.PERSONA_ULTRON,
+                    ) {
+                        MediaSessionTracker.togglePlayPause()
+                    }.withStartMargin(6),
+                )
+                row.addView(
+                    buildPillIconButton(
+                        R.drawable.ic_island_next,
+                        "Próxima faixa",
+                        Color.argb(38, 255, 255, 255),
+                    ) {
+                        MediaSessionTracker.skipToNext()
+                    }.withStartMargin(6),
+                )
+                if (config.tools.quickPanelEnabled) {
+                    row.addView(buildPillActionButton("Controles", Color.parseColor("#24242C")) {
+                        quickPanelMode = true
+                        launcherMode = false
+                        refreshLayoutAndRender()
+                    }.withStartMargin(6))
+                }
+                row.addView(buildPillActionButton("Apps", Color.parseColor("#18181D")) {
+                    launcherMode = true
+                    quickPanelMode = false
+                    refreshLayoutAndRender()
+                }.withStartMargin(6))
+            }
+            ActivityKind.TIMER -> {
+                val timer = snapshot.timer
+                if (timer != null) {
+                    row.addView(
+                        buildPillActionButton(
+                            if (timer.isRunning) "Pausar" else "Retomar",
+                            IslandDesignTokens.PERSONA_ULTRON,
+                        ) {
+                            val updated = if (timer.isRunning) {
+                                IslandTimerEngine.pause(timer)
+                            } else {
+                                IslandTimerEngine.resume(timer)
+                            }
+                            SmartIslandStateStore.updateTimer(updated)
+                        },
+                    )
+                    row.addView(buildPillActionButton("+1 min", Color.parseColor("#24242C")) {
+                        SmartIslandStateStore.updateTimer(IslandTimerEngine.addSeconds(timer, 60))
+                    }.withStartMargin(6))
+                    row.addView(buildPillActionButton("Encerrar", Color.parseColor("#18181D")) {
+                        expanded = false
+                        SmartIslandStateStore.clearTimer()
+                        refreshLayoutAndRender()
+                    }.withStartMargin(6))
+                }
+            }
+            ActivityKind.NOTIFICATION -> {
+                val notif = snapshot.notification
+                if (notif?.hasInlineReply == true) {
+                    row.addView(
+                        buildPillActionButton(
+                            notif.replyLabel?.ifBlank { "Responder" } ?: "Responder",
+                            IslandDesignTokens.PERSONA_ULTRON,
+                        ) {
+                            enterInlineReplyMode()
+                        },
+                    )
+                }
+                if (notif?.contentIntent != null) {
+                    row.addView(
+                        buildPillActionButton("Abrir", Color.parseColor("#24242C")) {
+                            openNotificationTarget(notif)
+                        }.withStartMargin(if (row.childCount > 0) 6 else 0),
+                    )
+                }
+                row.addView(
+                    buildPillActionButton("Dispensar", Color.parseColor("#18181D")) {
+                        expanded = false
+                        SmartIslandStateStore.clearNotification(notif?.key)
+                        SmartIslandStateStore.clearSystemEvent()
+                        refreshLayoutAndRender()
+                    }.withStartMargin(if (row.childCount > 0) 6 else 0),
+                )
+            }
+            ActivityKind.ULTRON_ACTIVE,
+            ActivityKind.ULTRON_CRITICAL -> {
+                row.addView(buildPillActionButton("Parar", Color.parseColor("#B91C1C")) {
+                    performHardStop()
+                })
+                if (snapshot.coreState.mode == IslandMode.SPEAKING) {
+                    row.addView(buildPillActionButton("Silenciar voz", Color.parseColor("#24242C")) {
+                        sendCoreVoiceIntent(ACTION_ISLAND_MUTE_TTS)
+                    }.withStartMargin(6))
+                }
+                row.addView(
+                    buildPillActionButton(
+                        if (config.audioAndAI.micMuted) "Ativar mic" else "Silenciar mic",
+                        Color.parseColor("#24242C"),
+                    ) {
+                        toggleMicMute()
+                    }.withStartMargin(6),
+                )
+                row.addView(buildPillActionButton("Abrir", Color.parseColor("#18181D")) {
+                    launchCoreApp()
+                }.withStartMargin(6))
+            }
+            ActivityKind.NONE -> {
+                if (config.tools.quickPanelEnabled) {
+                    row.addView(buildPillActionButton("Controles", Color.parseColor("#24242C")) {
+                        quickPanelMode = true
+                        launcherMode = false
+                        refreshLayoutAndRender()
+                    })
+                }
+                row.addView(buildPillActionButton("Apps", Color.parseColor("#24242C")) {
+                    launcherMode = true
+                    quickPanelMode = false
+                    refreshLayoutAndRender()
+                }.withStartMargin(if (row.childCount > 0) 6 else 0))
+                row.addView(
+                    buildPillActionButton(
+                        if (config.audioAndAI.micMuted) "Ativar mic" else "Silenciar mic",
+                        Color.parseColor("#24242C"),
+                    ) {
+                        toggleMicMute()
+                    }.withStartMargin(6),
+                )
+                row.addView(buildPillActionButton("Histórico", Color.parseColor("#24242C")) {
+                    openPluginTab("tools")
+                }.withStartMargin(6))
+                row.addView(buildPillActionButton("U.L.T.R.O.N.", IslandDesignTokens.PERSONA_ULTRON) {
+                    launchCoreApp()
+                }.withStartMargin(6))
+            }
+        }
+    }
+
+    private fun toggleMicMute() {
+        val nextMuted = !config.audioAndAI.micMuted
+        val updated = config.copy(
+            audioAndAI = config.audioAndAI.copy(micMuted = nextMuted),
+        )
+        config = updated
+        SmartIslandConfigStore.save(context, updated)
+        sendCoreVoiceIntent(ACTION_ISLAND_SET_MIC_MUTE, mutedExtra = nextMuted)
+        Toast.makeText(
+            context,
+            if (nextMuted) "Microfone silenciado." else "Microfone ativo.",
+            Toast.LENGTH_SHORT,
+        ).show()
+        refreshLayoutAndRender()
+    }
+
+    private fun openPluginTab(tabKey: String) {
+        expanded = false
+        launcherMode = false
+        refreshLayoutAndRender()
+        try {
+            val intent = Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                putExtra(MainActivity.EXTRA_OPEN_TAB, tabKey)
+            }
+            context.startActivity(intent)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun sendCoreVoiceIntent(action: String, mutedExtra: Boolean? = null) {
+        try {
+            val intent = Intent(action).apply {
+                setPackage(SignatureVerifier.CORE_PACKAGE_NAME)
+                if (mutedExtra != null) {
+                    putExtra("muted", mutedExtra)
+                }
+            }
+            context.sendBroadcast(intent)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun openNotificationTarget(notif: NotificationActivity) {
+        try {
+            notif.contentIntent?.send()
+        } catch (_: Throwable) {
+            launchAppPackage(notif.packageName)
+            return
+        }
+        expanded = false
+        launcherMode = false
+        SmartIslandStateStore.clearNotification(notif.key)
+        SmartIslandStateStore.recordRecentApp(notif.packageName)
+        refreshLayoutAndRender()
+    }
+
+    private fun draftKeyFor(notif: NotificationActivity?): String {
+        if (notif == null) return ""
+        return "${notif.packageName}:${notif.title}"
+    }
+
+    private fun enterInlineReplyMode() {
+        val notif = currentSnapshot.notification
+        activeDraftKey = draftKeyFor(notif)
+        inlineReplyMode = true
+        expanded = true
+        launcherMode = false
+        mainHandler.removeCallbacks(autoShowResetRunnable)
+        refreshLayoutAndRender()
+        val savedDraft = DraftReplyStore.getDraft(activeDraftKey, context)
+        replyEditText?.apply {
+            bindingDraftText = true
+            setText(savedDraft)
+            setSelection(savedDraft.length)
+            bindingDraftText = false
+            requestFocus()
+            post {
+                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
+    }
+
+    private fun exitInlineReplyMode(hideKeyboard: Boolean) {
+        if (hideKeyboard) hideSoftKeyboard()
+        inlineReplyMode = false
+        activeDraftKey = ""
+        replyEditText?.clearFocus()
+    }
+
+    private fun submitInlineReply() {
+        val notif = currentSnapshot.notification
+        val remoteInput = notif?.remoteInput
+        val actionIntent = notif?.replyActionIntent
+        val replyText = replyEditText?.text?.toString()?.trim().orEmpty()
+
+        if (replyText.isEmpty()) {
+            Toast.makeText(context, "Digite uma mensagem para enviar.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (notif == null || remoteInput == null || actionIntent == null) {
+            exitInlineReplyMode(hideKeyboard = true)
+            expanded = false
+            refreshLayoutAndRender()
+            return
+        }
+
+        val sent = try {
+            val fillIn = Intent()
+            val bundle = Bundle().apply {
+                putCharSequence(remoteInput.resultKey, replyText)
+            }
+            RemoteInput.addResultsToIntent(arrayOf(remoteInput), fillIn, bundle)
+            actionIntent.send(context, 0, fillIn)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+
+        val sentKey = draftKeyFor(notif)
+        exitInlineReplyMode(hideKeyboard = true)
+        expanded = false
+        if (sent) {
+            DraftReplyStore.clearDraft(sentKey, context)
+            SmartIslandStateStore.clearNotification(notif.key)
+            Toast.makeText(context, "Resposta enviada para ${notif.appLabel}.", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "Não foi possível enviar a resposta rápida.", Toast.LENGTH_SHORT).show()
+        }
+        refreshLayoutAndRender()
+    }
+
+    private fun hideSoftKeyboard() {
+        try {
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            val token = replyEditText?.windowToken ?: rootContainer?.windowToken
+            if (token != null) {
+                imm?.hideSoftInputFromWindow(token, 0)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun launchCoreApp() {
+        expanded = false
+        launcherMode = false
+        refreshLayoutAndRender()
+        try {
+            val launch = context.packageManager
+                .getLaunchIntentForPackage(SignatureVerifier.CORE_PACKAGE_NAME)
+            launch?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (launch != null) {
+                context.startActivity(launch)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun updateMediaProgressViews(positionMs: Long, durationMs: Long, media: MediaActivity) {
+        val currentLyric = if (config.tools.lyricsEnabled) {
+            val lyrics = activeLyrics
+            val trackKey = "${media.title.trim().lowercase()}|${media.artist.trim().lowercase()}"
+            if (lyrics != null && lyrics.trackKey == trackKey) {
+                LrclibLyricsClient.activeLineAt(lyrics.syncedLines, positionMs)
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+        if (!currentLyric.isNullOrBlank()) {
+            mediaLyricsText?.text = currentLyric
+            mediaLyricsText?.visibility = View.VISIBLE
+        } else {
+            mediaLyricsText?.visibility = View.GONE
+        }
+        mediaElapsedText?.text = IslandPriorityQueue.formatMediaDuration(positionMs)
+        mediaDurationText?.text = IslandPriorityQueue.formatMediaDuration(durationMs)
+        val frac = if (durationMs > 0L) {
+            (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        wavySeekBar?.apply {
+            isEnabled = durationMs > 0L
+            updateState(
+                progressFraction = frac,
+                accentColor = media.dominantColor,
+                isPlaying = media.isPlaying,
+                screenInteractive = screenInteractive,
+            )
+        }
+    }
+
+    private fun scheduleIdleHideIfNeeded() {
+        mainHandler.removeCallbacks(idleHideRunnable)
+        if (!expanded &&
+            !launcherMode &&
+            !inlineReplyMode &&
+            !hardStopping &&
+            currentSnapshot.resolved.primary == ActivityKind.NONE &&
+            config.privacyAndVisibility.hideWhenIdle
+        ) {
+            val delayMs = config.privacyAndVisibility.idleTimeoutSec.coerceIn(5, 300) * 1000L
+            mainHandler.postDelayed(idleHideRunnable, delayMs)
+        }
+    }
+
+    private fun scheduleMediaTickIfNeeded() {
+        mainHandler.removeCallbacks(mediaTickRunnable)
+        val media = currentSnapshot.media
+        if (attached &&
+            screenInteractive &&
+            expanded &&
+            !launcherMode &&
+            !quickPanelMode &&
+            !inlineReplyMode &&
+            currentSnapshot.resolved.primary == ActivityKind.MEDIA &&
+            media != null &&
+            media.isPlaying
+        ) {
+            mainHandler.postDelayed(mediaTickRunnable, 1000L)
+        }
+    }
+
+    private fun scheduleTimerTickIfNeeded() {
+        mainHandler.removeCallbacks(timerTickRunnable)
+        val timer = currentSnapshot.timer
+        if (attached && screenInteractive && timer != null && timer.isRunning) {
+            mainHandler.postDelayed(timerTickRunnable, 1000L)
+        }
+    }
+
+    private fun buildCircularGlassPlayButton(
+        isPlaying: Boolean,
+        accentColor: Int,
+        onClick: () -> Unit,
+    ): ImageView {
+        return ImageView(context).apply {
+            setImageResource(if (isPlaying) R.drawable.ic_island_pause else R.drawable.ic_island_play)
+            imageTintList = ColorStateList.valueOf(Color.parseColor("#F5F5F7"))
+            contentDescription = if (isPlaying) "Pausar" else "Reproduzir"
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(IslandDesignTokens.withAlphaFraction(accentColor, 0.78f))
+                setStroke(dp(1), Color.argb(95, 255, 255, 255))
+            }
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                onClick()
+            }
+        }
+    }
+
+    private fun buildPillIconButton(
+        drawableRes: Int,
+        contentDesc: String,
+        bgColor: Int,
+        onClick: () -> Unit,
+    ): ImageView {
+        return ImageView(context).apply {
+            setImageResource(drawableRes)
+            imageTintList = ColorStateList.valueOf(Color.parseColor("#F5F5F7"))
+            contentDescription = contentDesc
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(30))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(bgColor)
+                setStroke(dp(1), Color.argb(38, 255, 255, 255))
+            }
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                onClick()
+            }
+        }
+    }
+
+    private fun buildPillActionButton(
+        label: String,
+        bgColor: Int,
+        onClick: () -> Unit,
+    ): TextView {
+        return TextView(context).apply {
+            text = label
+            setTextColor(Color.parseColor("#F5F5F7"))
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            minHeight = dp(30)
+            setPadding(dp(11), dp(5), dp(11), dp(5))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(bgColor)
+                if (bgColor == Color.parseColor("#24242C") ||
+                    bgColor == Color.parseColor("#18181D") ||
+                    bgColor == Color.parseColor("#1E1E26")
+                ) {
+                    setStroke(dp(1), Color.parseColor("#2E2E39"))
+                }
+            }
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                onClick()
+            }
+        }
+    }
+
+    private fun <T : View> T.withStartMargin(marginDp: Int): T {
+        if (marginDp > 0) {
+            val lp = (layoutParams as? LinearLayout.LayoutParams) ?: LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+            lp.marginStart = dp(marginDp)
+            layoutParams = lp
+        }
+        return this
+    }
+
+    private fun blendColors(baseColor: Int, overlayColor: Int, ratio: Float): Int {
+        val inv = 1f - ratio
+        val r = (Color.red(baseColor) * inv + Color.red(overlayColor) * ratio).toInt()
+        val g = (Color.green(baseColor) * inv + Color.green(overlayColor) * ratio).toInt()
+        val b = (Color.blue(baseColor) * inv + Color.blue(overlayColor) * ratio).toInt()
+        return Color.rgb(r.coerceIn(0, 255), g.coerceIn(0, 255), b.coerceIn(0, 255))
+    }
+
+    private fun dp(value: Int): Int =
+        (value * context.resources.displayMetrics.density).toInt()
+
+    companion object {
+        const val ACTION_ISLAND_CANCEL = "com.viniciusnpaula.ultron_mobile.ACTION_ISLAND_CANCEL"
+        const val ACTION_ISLAND_BARGE_IN = "com.viniciusnpaula.ultron_mobile.ACTION_ISLAND_BARGE_IN"
+        const val ACTION_ISLAND_MUTE_TTS = "com.viniciusnpaula.ultron_mobile.ACTION_ISLAND_MUTE_TTS"
+        const val ACTION_ISLAND_SET_MIC_MUTE =
+            "com.viniciusnpaula.ultron_mobile.ACTION_ISLAND_SET_MIC_MUTE"
+    }
+}

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ultron_bg">#0B0B0D</color>
+    <color name="ultron_surface">#131317</color>
+    <color name="ultron_surface_elevated">#1B1B21</color>
+    <color name="ultron_crimson">#DC1E35</color>
+    <color name="ultron_text_primary">#F5F5F7</color>
+    <color name="ultron_text_secondary">#9C9CA8</color>
+    <color name="ultron_text_tertiary">#6E6E7A</color>
+    <color name="ultron_positive">#22C55E</color>
+    <color name="ultron_warning">#EAB308</color>
+    <color name="ultron_border">#26262F</color>
+    <color name="ultron_divider">#1F1F27</color>
+</resources>
