@@ -228,4 +228,150 @@ void main() {
     expect(ranTags, ['[ACTION:VOLUME_SET:60]']);
     expect(await scheduler.getCheckpoint(flow.id), isNull);
   });
+
+  test('parses natural PT-BR schedule specs, toggles enabled, and reschedules',
+      () async {
+    final fixedNow = DateTime(2026, 11, 28, 10, 0);
+
+    final p1 = WorkflowSchedulerService.parseScheduleSpec('14h', now: fixedNow);
+    expect(p1, isNotNull);
+    expect(p1!.nextRunAt, DateTime(2026, 11, 28, 14, 0));
+    expect(p1.intervalMinutes, 0);
+
+    final p2 = WorkflowSchedulerService.parseScheduleSpec(
+      'às 14 horas',
+      now: fixedNow,
+    );
+    expect(p2, isNotNull);
+    expect(p2!.nextRunAt, DateTime(2026, 11, 28, 14, 0));
+
+    final p3 = WorkflowSchedulerService.parseScheduleSpec(
+      'amanhã às 08h30',
+      now: fixedNow,
+    );
+    expect(p3, isNotNull);
+    expect(p3!.nextRunAt, DateTime(2026, 11, 29, 8, 30));
+    expect(p3.intervalMinutes, 0);
+
+    final p4 = WorkflowSchedulerService.parseScheduleSpec(
+      'todo dia às 22h',
+      now: fixedNow,
+    );
+    expect(p4, isNotNull);
+    expect(p4!.nextRunAt, DateTime(2026, 11, 28, 22, 0));
+    expect(p4.intervalMinutes, 1440);
+
+    final p5 = WorkflowSchedulerService.parseScheduleSpec(
+      'daqui 20 minutos',
+      now: fixedNow,
+    );
+    expect(p5, isNotNull);
+    expect(p5!.nextRunAt, DateTime(2026, 11, 28, 10, 20));
+    expect(p5.intervalMinutes, 0);
+
+    final p6 = WorkflowSchedulerService.parseScheduleSpec(
+      '01/12 09:15',
+      now: fixedNow,
+    );
+    expect(p6, isNotNull);
+    expect(p6!.nextRunAt, DateTime(2026, 12, 1, 9, 15));
+
+    // Pausar e reativar fluxo
+    final created = await scheduler.createFlow(
+      name: 'bt_14h',
+      stepsPayload: '[ACTION:BLUETOOTH_OFF]',
+      scheduleSpec: '14:00',
+      now: fixedNow,
+    );
+    calls.clear();
+    final paused = await scheduler.setFlowEnabled('${created.id}', false, now: fixedNow);
+    expect(paused.enabled, isFalse);
+    expect(calls.last.method, 'cancelWorkflowAlarm');
+
+    calls.clear();
+    final resumed = await scheduler.setFlowEnabled('${created.id}', true, now: fixedNow);
+    expect(resumed.enabled, isTrue);
+    expect(calls.last.method, 'scheduleWorkflowAlarm');
+
+    // Reagendamento no startup
+    calls.clear();
+    final count = await scheduler.reschedulePendingAlarms(now: fixedNow);
+    expect(count, 1);
+    expect(calls.last.method, 'scheduleWorkflowAlarm');
+  });
+
+  test('parseNaturalScheduledAction parses time+action in any order and skips non-workflow intents',
+      () {
+    final fixedNow = DateTime(2026, 11, 28, 10, 0);
+
+    final d1 = WorkflowSchedulerService.parseNaturalScheduledAction(
+      'às 14 horas desligue o bluetooth',
+      now: fixedNow,
+    );
+    expect(d1, isNotNull);
+    expect(d1!.stepsPayload, '[ACTION:BLUETOOTH_OFF]');
+    expect(d1.parsedSchedule.nextRunAt, DateTime(2026, 11, 28, 14, 0));
+    expect(d1.parsedSchedule.intervalMinutes, 0);
+
+    final d2 = WorkflowSchedulerService.parseNaturalScheduledAction(
+      'desligar bluetooth às 14h',
+      now: fixedNow,
+    );
+    expect(d2, isNotNull);
+    expect(d2!.stepsPayload, '[ACTION:BLUETOOTH_OFF]');
+    expect(d2.parsedSchedule.nextRunAt, DateTime(2026, 11, 28, 14, 0));
+
+    final d3 = WorkflowSchedulerService.parseNaturalScheduledAction(
+      'todo dia às 22h silencie o celular',
+      now: fixedNow,
+    );
+    expect(d3, isNotNull);
+    expect(d3!.stepsPayload, '[ACTION:RINGER_SILENT]');
+    expect(d3.parsedSchedule.intervalMinutes, 1440);
+
+    final d4 = WorkflowSchedulerService.parseNaturalScheduledAction(
+      'às 23h desligue o bluetooth e silencie o celular',
+      now: fixedNow,
+    );
+    expect(d4, isNotNull);
+    expect(d4!.stepsPayload, '[ACTION:BLUETOOTH_OFF] [ACTION:RINGER_SILENT]');
+
+    final d5 = WorkflowSchedulerService.parseNaturalScheduledAction(
+      'daqui 15 min coloque o volume em 20',
+      now: fixedNow,
+    );
+    expect(d5, isNotNull);
+    expect(d5!.stepsPayload, '[ACTION:VOLUME_SET:20]');
+    expect(d5.parsedSchedule.nextRunAt, DateTime(2026, 11, 28, 10, 15));
+
+    final d6 = WorkflowSchedulerService.parseNaturalScheduledAction(
+      'às 14h desliga a lanterna',
+      now: fixedNow,
+    );
+    expect(d6, isNotNull);
+    expect(d6!.stepsPayload, '[ACTION:TORCH_OFF]');
+
+    // Não pode capturar lembrete, alarme, timer ou reunião de agenda
+    expect(
+      WorkflowSchedulerService.parseNaturalScheduledAction(
+        'me lembre de desligar o bluetooth às 14h',
+        now: fixedNow,
+      ),
+      isNull,
+    );
+    expect(
+      WorkflowSchedulerService.parseNaturalScheduledAction(
+        'alarme para às 14:00',
+        now: fixedNow,
+      ),
+      isNull,
+    );
+    expect(
+      WorkflowSchedulerService.parseNaturalScheduledAction(
+        'reunião às 14 horas',
+        now: fixedNow,
+      ),
+      isNull,
+    );
+  });
 }

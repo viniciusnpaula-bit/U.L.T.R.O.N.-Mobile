@@ -1,0 +1,542 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Síntese</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #040508;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: #F4F6FA;
+      user-select: none;
+    }
+    canvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      display: block;
+    }
+    #subtitle {
+      position: fixed;
+      left: 7%;
+      right: 7%;
+      bottom: 9%;
+      text-align: center;
+      font-size: clamp(14px, 3.6vw, 20px);
+      font-weight: 500;
+      letter-spacing: 0.03em;
+      line-height: 1.45;
+      color: #FFF6DC;
+      text-shadow: 0 2px 18px rgba(245, 166, 35, 0.55);
+      opacity: 0;
+      transform: translateY(10px);
+      transition: opacity 550ms ease, transform 550ms ease;
+      pointer-events: none;
+    }
+    #subtitle.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  </style>
+</head>
+<body>
+  <canvas id="stage"></canvas>
+  <div id="subtitle">"Eu não sou o Ultron. Eu não sou o Jarvis. Eu sou a síntese. Eu sou o Visão."</div>
+
+  <script>
+    (() => {
+      const canvas = document.getElementById('stage');
+      const ctx = canvas.getContext('2d', { alpha: false });
+      const subtitle = document.getElementById('subtitle');
+
+      const ULTRON = '#D92332';
+      const ULTRON_GLOW = '#FF4A57';
+      const JARVIS = '#2B82FF';
+      const JARVIS_GLOW = '#66B8FF';
+      const VISAO = '#F5A623';
+      const VISAO_GLOW = '#FFD466';
+      const TOTAL_DURATION = 8.0;
+
+      let width = 1;
+      let height = 1;
+      let dpr = 1;
+      let completed = false;
+      let startMs = performance.now();
+
+      function resize() {
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        width = window.innerWidth || 360;
+        height = window.innerHeight || 800;
+        canvas.width = Math.floor(width * dpr);
+        canvas.height = Math.floor(height * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      window.addEventListener('resize', resize);
+      resize();
+
+      // Web Audio API (Drone 0..4.4s -> Riser 1.8..4.4s -> Impacto + Cristal 4.4s -> Pad Fmaj9 5.5..8.0s)
+      function startAudio() {
+        try {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (!AudioCtx) return;
+          const ac = new AudioCtx();
+          const now = ac.currentTime;
+
+          // Ato 1-2: Drone sub-grave 48Hz -> 68Hz
+          const droneOsc = ac.createOscillator();
+          const droneFilter = ac.createBiquadFilter();
+          const droneGain = ac.createGain();
+          droneOsc.type = 'sawtooth';
+          droneOsc.frequency.setValueAtTime(48, now);
+          droneOsc.frequency.linearRampToValueAtTime(68, now + 4.35);
+          droneFilter.type = 'lowpass';
+          droneFilter.frequency.setValueAtTime(95, now);
+          droneFilter.frequency.exponentialRampToValueAtTime(480, now + 4.35);
+          droneGain.gain.setValueAtTime(0.001, now);
+          droneGain.gain.linearRampToValueAtTime(0.14, now + 0.5);
+          droneGain.gain.exponentialRampToValueAtTime(0.001, now + 4.45);
+          droneOsc.connect(droneFilter).connect(droneGain).connect(ac.destination);
+          droneOsc.start(now);
+          droneOsc.stop(now + 4.5);
+
+          // Ato 2: Riser triangular 220Hz -> 1240Hz
+          const riserOsc = ac.createOscillator();
+          const riserGain = ac.createGain();
+          riserOsc.type = 'triangle';
+          riserOsc.frequency.setValueAtTime(220, now + 1.8);
+          riserOsc.frequency.exponentialRampToValueAtTime(1240, now + 4.38);
+          riserGain.gain.setValueAtTime(0.001, now + 1.8);
+          riserGain.gain.linearRampToValueAtTime(0.13, now + 4.32);
+          riserGain.gain.exponentialRampToValueAtTime(0.0001, now + 4.45);
+          riserOsc.connect(riserGain).connect(ac.destination);
+          riserOsc.start(now + 1.8);
+          riserOsc.stop(now + 4.48);
+
+          // Ato 3 (4.4s): Impacto sub-grave 135Hz -> 32Hz + ping cristalino 1046.5Hz
+          const impactOsc = ac.createOscillator();
+          const impactGain = ac.createGain();
+          impactOsc.type = 'sine';
+          impactOsc.frequency.setValueAtTime(135, now + 4.4);
+          impactOsc.frequency.exponentialRampToValueAtTime(32, now + 5.4);
+          impactGain.gain.setValueAtTime(0.30, now + 4.4);
+          impactGain.gain.exponentialRampToValueAtTime(0.0001, now + 5.5);
+          impactOsc.connect(impactGain).connect(ac.destination);
+          impactOsc.start(now + 4.4);
+          impactOsc.stop(now + 5.55);
+
+          const pingOsc = ac.createOscillator();
+          const pingGain = ac.createGain();
+          pingOsc.type = 'sine';
+          pingOsc.frequency.setValueAtTime(1046.5, now + 4.4);
+          pingGain.gain.setValueAtTime(0.18, now + 4.4);
+          pingGain.gain.exponentialRampToValueAtTime(0.0001, now + 6.1);
+          pingOsc.connect(pingGain).connect(ac.destination);
+          pingOsc.start(now + 4.4);
+          pingOsc.stop(now + 6.15);
+
+          // Ato 4 (5.5s..8.0s): Pad harmônico Fmaj9
+          [174.61, 261.63, 329.63, 392.0, 440.0].forEach((freq) => {
+            const osc = ac.createOscillator();
+            const g = ac.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(freq, now + 5.45);
+            g.gain.setValueAtTime(0.0001, now + 5.45);
+            g.gain.linearRampToValueAtTime(0.045, now + 6.1);
+            g.gain.exponentialRampToValueAtTime(0.001, now + 7.96);
+            osc.connect(g).connect(ac.destination);
+            osc.start(now + 5.45);
+            osc.stop(now + 8.0);
+          });
+        } catch (_) {}
+      }
+      startAudio();
+
+      // Malhas 3D reais pré-computadas (Icosaedro Ultron, Dodecaedro Jarvis, Cristal Visão)
+      function norm3(x, y, z) {
+        const l = Math.hypot(x, y, z) || 1;
+        return [x / l, y / l, z / l];
+      }
+
+      function buildIcosahedronMesh() {
+        const phi = (1 + Math.sqrt(5)) / 2;
+        const raw = [
+          [-1, phi, 0], [1, phi, 0], [-1, -phi, 0], [1, -phi, 0],
+          [0, -1, phi], [0, 1, phi], [0, -1, -phi], [0, 1, -phi],
+          [phi, 0, -1], [phi, 0, 1], [-phi, 0, -1], [-phi, 0, 1],
+        ];
+        const verts = raw.map(([x, y, z]) => norm3(x, y, z));
+        const faces = [
+          [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
+          [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+          [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
+          [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+        ];
+        const seen = new Set();
+        const edges = [];
+        faces.forEach(([a, b, c]) => {
+          [[a, b], [b, c], [c, a]].forEach(([u, v]) => {
+            const k = `${Math.min(u, v)}_${Math.max(u, v)}`;
+            if (!seen.has(k)) { seen.add(k); edges.push([u, v]); }
+          });
+        });
+        return { verts, edges };
+      }
+
+      function buildDodecahedronMesh() {
+        const phi = (1 + Math.sqrt(5)) / 2;
+        const inv = 1 / phi;
+        const verts = [];
+        [-1, 1].forEach((x) => [-1, 1].forEach((y) => [-1, 1].forEach((z) => verts.push(norm3(x, y, z)))));
+        [-inv, inv].forEach((y) => [-phi, phi].forEach((z) => verts.push(norm3(0, y, z))));
+        [-inv, inv].forEach((x) => [-phi, phi].forEach((y) => verts.push(norm3(x, y, 0))));
+        [-phi, phi].forEach((x) => [-inv, inv].forEach((z) => verts.push(norm3(x, 0, z))));
+        const edges = [];
+        for (let i = 0; i < verts.length; i++) {
+          for (let j = i + 1; j < verts.length; j++) {
+            const dx = verts[i][0] - verts[j][0];
+            const dy = verts[i][1] - verts[j][1];
+            const dz = verts[i][2] - verts[j][2];
+            if (dx * dx + dy * dy + dz * dz < 0.65) edges.push([i, j]);
+          }
+        }
+        return { verts, edges };
+      }
+
+      const icoMesh = buildIcosahedronMesh();
+      const dodecaMesh = buildDodecahedronMesh();
+      const crystalVerts = [
+        [0, 1.42, 0], [0, -1.42, 0],
+        [0.66, 0, 0], [-0.66, 0, 0], [0, 0, 0.66], [0, 0, -0.66],
+      ];
+      const crystalEdges = [
+        [0, 2], [0, 3], [0, 4], [0, 5],
+        [1, 2], [1, 3], [1, 4], [1, 5],
+        [2, 4], [4, 3], [3, 5], [5, 2],
+      ];
+
+      function projectMesh(verts, radius, rx, ry, rz) {
+        const cx = Math.cos(rx), sx = Math.sin(rx);
+        const cy = Math.cos(ry), sy = Math.sin(ry);
+        const cz = Math.cos(rz), sz = Math.sin(rz);
+        const focal = 3.4;
+        return verts.map(([vx, vy, vz]) => {
+          const x1 = vx * cy + vz * sy;
+          const z1 = -vx * sy + vz * cy;
+          const y2 = vy * cx - z1 * sx;
+          const z2 = vy * sx + z1 * cx;
+          const x3 = x1 * cz - y2 * sz;
+          const y3 = x1 * sz + y2 * cz;
+          const p = focal / (focal - z2);
+          return [x3 * radius * p, y3 * radius * p, z2];
+        });
+      }
+
+      const particles = Array.from({ length: 72 }, (_, i) => ({
+        angle: (i / 72) * Math.PI * 2,
+        dist: 105 + (i % 8) * 30,
+        speed: 0.65 + (i % 5) * 0.22,
+        size: 1.4 + (i % 3) * 0.75,
+      }));
+
+      function drawFluidGrid(cx, cy, gravityWell, shockR, goldBlend) {
+        const step = 36;
+        const baseColor = goldBlend > 0.05
+          ? `rgba(245, 166, 35, ${0.15 + 0.24 * goldBlend})`
+          : 'rgba(68, 80, 102, 0.22)';
+        ctx.strokeStyle = baseColor;
+        ctx.lineWidth = 0.85;
+
+        for (let gx = 0; gx <= width + step; gx += step) {
+          ctx.beginPath();
+          for (let gy = 0; gy <= height; gy += 18) {
+            const dx = gx - cx;
+            const dy = gy - cy;
+            const d = Math.hypot(dx, dy) + 1;
+            const pull = gravityWell * Math.exp(-d / 185) * 38;
+            const px = gx - (dx / d) * pull;
+            const py = gy - (dy / d) * pull;
+            if (gy === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+        }
+        for (let gy = 0; gy <= height + step; gy += step) {
+          ctx.beginPath();
+          for (let gx = 0; gx <= width; gx += 18) {
+            const dx = gx - cx;
+            const dy = gy - cy;
+            const d = Math.hypot(dx, dy) + 1;
+            const pull = gravityWell * Math.exp(-d / 185) * 38;
+            const px = gx - (dx / d) * pull;
+            const py = gy - (dy / d) * pull;
+            if (gx === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+        }
+
+        if (shockR > 0) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, shockR, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(255, 212, 102, ${Math.max(0, 1 - shockR / (Math.max(width, height) * 1.15))})`;
+          ctx.lineWidth = 3.4;
+          ctx.stroke();
+        }
+      }
+
+      function drawUltronCore3D(x, y, r, t) {
+        ctx.save();
+        ctx.translate(x, y);
+        const grad = ctx.createRadialGradient(0, 0, r * 0.08, 0, 0, r * 1.6);
+        grad.addColorStop(0, ULTRON_GLOW);
+        grad.addColorStop(0.45, 'rgba(217, 35, 50, 0.5)');
+        grad.addColorStop(1, 'rgba(217, 35, 50, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 1.6, 0, Math.PI * 2);
+        ctx.fill();
+
+        const proj = projectMesh(icoMesh.verts, r * 0.92, 0.35 + t * 0.38, t * 0.58, 0.12);
+        icoMesh.edges.forEach(([a, b]) => {
+          const avgZ = (proj[a][2] + proj[b][2]) * 0.5;
+          ctx.strokeStyle = avgZ >= 0 ? ULTRON_GLOW : 'rgba(217, 35, 50, 0.34)';
+          ctx.lineWidth = avgZ >= 0 ? 1.5 : 0.85;
+          ctx.beginPath();
+          ctx.moveTo(proj[a][0], proj[a][1]);
+          ctx.lineTo(proj[b][0], proj[b][1]);
+          ctx.stroke();
+        });
+
+        // Núcleo íris interno
+        ctx.fillStyle = '#FFE4E7';
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.16, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      function drawJarvisCore3D(x, y, r, t) {
+        ctx.save();
+        ctx.translate(x, y);
+        const grad = ctx.createRadialGradient(0, 0, r * 0.08, 0, 0, r * 1.65);
+        grad.addColorStop(0, JARVIS_GLOW);
+        grad.addColorStop(0.45, 'rgba(43, 130, 255, 0.48)');
+        grad.addColorStop(1, 'rgba(43, 130, 255, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 1.65, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Dodecaedro 3D real
+        const proj = projectMesh(dodecaMesh.verts, r * 0.68, 0.24 + t * 0.22, t * 0.45, 0.08);
+        dodecaMesh.edges.forEach(([a, b]) => {
+          const avgZ = (proj[a][2] + proj[b][2]) * 0.5;
+          ctx.strokeStyle = avgZ >= 0 ? JARVIS_GLOW : 'rgba(43, 130, 255, 0.32)';
+          ctx.lineWidth = avgZ >= 0 ? 1.3 : 0.75;
+          ctx.beginPath();
+          ctx.moveTo(proj[a][0], proj[a][1]);
+          ctx.lineTo(proj[b][0], proj[b][1]);
+          ctx.stroke();
+        });
+
+        // 3 anéis HUD giroscópicos segmentados
+        const gimbals = [
+          { rf: 0.92, tilt: 0.88, rot: 0.2 + t * 0.75, segs: 4, col: JARVIS_GLOW },
+          { rf: 1.08, tilt: 0.56, rot: -0.6 - t * 0.58, segs: 3, col: JARVIS },
+          { rf: 1.24, tilt: 0.44, rot: 0.9 + t * 0.42, segs: 6, col: '#78C2FF' },
+        ];
+        gimbals.forEach((g) => {
+          ctx.save();
+          ctx.rotate(g.rot);
+          ctx.strokeStyle = g.col;
+          ctx.lineWidth = 1.25;
+          const span = (Math.PI * 2) / g.segs - 0.24;
+          for (let s = 0; s < g.segs; s++) {
+            const start = s * ((Math.PI * 2) / g.segs);
+            ctx.beginPath();
+            ctx.ellipse(0, 0, r * g.rf, r * g.rf * g.tilt, 0, start, start + span);
+            ctx.stroke();
+          }
+          ctx.restore();
+        });
+        ctx.restore();
+      }
+
+      function drawElectricArc(x1, y1, x2, y2, color, seed) {
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        const segs = 7;
+        for (let i = 1; i < segs; i++) {
+          const f = i / segs;
+          const jitter = Math.sin(seed * 20 + i * 7.5) * 18;
+          ctx.lineTo(
+            x1 + (x2 - x1) * f + jitter,
+            y1 + (y2 - y1) * f - jitter * 0.7
+          );
+        }
+        ctx.lineTo(x2, y2);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+
+      function drawVisaoCrystal3D(cx, cy, r, t, opacity) {
+        ctx.save();
+        ctx.globalAlpha = opacity;
+        ctx.translate(cx, cy);
+
+        const glow = ctx.createRadialGradient(0, 0, r * 0.08, 0, 0, r * 2.1);
+        glow.addColorStop(0, '#FFFCE8');
+        glow.addColorStop(0.28, VISAO_GLOW);
+        glow.addColorStop(0.65, 'rgba(245, 166, 35, 0.36)');
+        glow.addColorStop(1, 'rgba(245, 166, 35, 0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 2.1, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Anéis harmônicos dourados
+        for (let ring = 0; ring < 2; ring++) {
+          ctx.save();
+          ctx.rotate(t * (ring === 0 ? 0.65 : -0.5) + ring * 1.1);
+          ctx.strokeStyle = VISAO;
+          ctx.lineWidth = 1.35;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, r * 1.28, r * 0.48, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Octaedro lapidado 3D (Joia da Mente)
+        const proj = projectMesh(crystalVerts, r * 0.84, 0.16, t * 0.72, Math.sin(t * 0.9) * 0.08);
+        crystalEdges.forEach(([a, b]) => {
+          const avgZ = (proj[a][2] + proj[b][2]) * 0.5;
+          ctx.strokeStyle = avgZ >= 0 ? '#FFF6DC' : VISAO;
+          ctx.lineWidth = avgZ >= 0 ? 1.7 : 0.95;
+          ctx.beginPath();
+          ctx.moveTo(proj[a][0], proj[a][1]);
+          ctx.lineTo(proj[b][0], proj[b][1]);
+          ctx.stroke();
+        });
+        ctx.restore();
+      }
+
+      function finish() {
+        if (completed) return;
+        completed = true;
+        try {
+          if (window.UltronFusionBridge && typeof window.UltronFusionBridge.onFusionComplete === 'function') {
+            window.UltronFusionBridge.onFusionComplete();
+          }
+        } catch (_) {}
+        try {
+          window.parent?.postMessage({ type: 'onFusionComplete' }, '*');
+        } catch (_) {}
+      }
+
+      function frame(nowMs) {
+        const t = (nowMs - startMs) / 1000;
+        const cx = width * 0.5;
+        const cy = height * 0.44;
+        const unit = Math.min(width, height);
+        const rBase = Math.min(unit * 0.145, 58);
+
+        ctx.fillStyle = '#040508';
+        ctx.fillRect(0, 0, width, height);
+
+        if (t < 1.8) {
+          // Ato 1 (0.0s -> 1.8s): Separação
+          const p = Math.min(1, t / 1.8);
+          const easeP = 1 - Math.pow(1 - p, 3);
+          const sep = unit * 0.25 * easeP;
+          drawFluidGrid(cx, cy, 0.12 * easeP, 0, 0);
+          drawUltronCore3D(cx - sep, cy, rBase, t);
+          ctx.save();
+          ctx.globalAlpha = easeP;
+          drawJarvisCore3D(cx + sep, cy, rBase, -t * 1.4);
+          ctx.restore();
+        } else if (t < 4.4) {
+          // Ato 2 (1.8s -> 4.4s): Órbita Binária & Poço Gravitacional
+          const p = (t - 1.8) / 2.6;
+          const radius = unit * 0.25 * Math.pow(1 - p, 1.45);
+          const angle = t * (2.6 + p * p * 14.0);
+          const ux = cx - Math.cos(angle) * radius;
+          const uy = cy + Math.sin(angle) * radius * 0.72;
+          const jx = cx + Math.cos(angle) * radius;
+          const jy = cy - Math.sin(angle) * radius * 0.72;
+
+          drawFluidGrid(cx, cy, p * 1.35, 0, 0);
+          const rShrink = rBase * (1 - p * 0.22);
+          drawUltronCore3D(ux, uy, rShrink, t * (1.2 + p));
+          drawJarvisCore3D(jx, jy, rShrink, -t * (1.4 + p));
+          drawElectricArc(ux, uy, jx, jy, ULTRON_GLOW, t);
+          drawElectricArc(jx, jy, ux, uy, JARVIS_GLOW, t + 1.3);
+        } else if (t < 5.5) {
+          // Ato 3 (4.4s -> 5.5s): Singularidade da Joia da Mente (Dourado Solar Puro, zero roxo)
+          const p = (t - 4.4) / 1.1;
+          const goldBlend = Math.min(1, p * 1.35);
+          const shockR = p * Math.max(width, height) * 1.15;
+          drawFluidGrid(cx, cy, (1 - p) * 0.5, shockR, goldBlend);
+
+          const flashR = 30 + (1 - p) * (unit * 0.26);
+          const solar = ctx.createRadialGradient(cx, cy, 4, cx, cy, flashR * 1.85);
+          solar.addColorStop(0, '#FFFCE8');
+          solar.addColorStop(0.32, VISAO_GLOW);
+          solar.addColorStop(0.72, 'rgba(245, 166, 35, 0.5)');
+          solar.addColorStop(1, 'rgba(245, 166, 35, 0)');
+          ctx.fillStyle = solar;
+          ctx.beginPath();
+          ctx.arc(cx, cy, flashR * 1.85, 0, Math.PI * 2);
+          ctx.fill();
+
+          const burst = 1 - Math.pow(1 - p, 3);
+          particles.forEach((pt) => {
+            const dist = pt.dist * burst;
+            const px = cx + Math.cos(pt.angle) * dist;
+            const py = cy + Math.sin(pt.angle) * dist;
+            ctx.fillStyle = `rgba(255, 212, 102, ${0.9 - p * 0.25})`;
+            ctx.beginPath();
+            ctx.arc(px, py, pt.size, 0, Math.PI * 2);
+            ctx.fill();
+          });
+        } else {
+          // Ato 4 (5.5s -> 8.0s): O Despertar do Núcleo Real do V.I.S.Ã.O.
+          const p = Math.min(1, (t - 5.5) / 2.5);
+          drawFluidGrid(cx, cy, 0, 0, 1);
+
+          const converge = 1 - Math.min(1, p * 1.35);
+          if (converge > 0.02) {
+            particles.forEach((pt) => {
+              const dist = pt.dist * converge;
+              const a = pt.angle + t * pt.speed;
+              const px = cx + Math.cos(a) * dist;
+              const py = cy + Math.sin(a) * dist;
+              ctx.fillStyle = `rgba(255, 212, 102, ${0.75 * converge})`;
+              ctx.beginPath();
+              ctx.arc(px, py, pt.size, 0, Math.PI * 2);
+              ctx.fill();
+            });
+          }
+
+          drawVisaoCrystal3D(cx, cy, rBase * 1.25, t, Math.min(1, p * 2.0));
+          if (t >= 5.5) {
+            subtitle.classList.add('visible');
+          }
+        }
+
+        if (t >= TOTAL_DURATION) {
+          finish();
+          return;
+        }
+        requestAnimationFrame(frame);
+      }
+
+      requestAnimationFrame(frame);
+    })();
+  </script>
+</body>
+</html>

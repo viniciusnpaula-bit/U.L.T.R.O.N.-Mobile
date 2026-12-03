@@ -11,6 +11,7 @@ import 'package:ultron_mobile/services/audit_log_service.dart';
 import 'package:ultron_mobile/services/desktop_command_listener.dart';
 import 'package:ultron_mobile/services/desktop_pairing_service.dart';
 import 'package:ultron_mobile/services/device_control_service.dart';
+import 'package:ultron_mobile/services/text_normalization.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -213,6 +214,36 @@ void main() {
         isEmpty,
       );
     });
+
+    test('supports varied Portuguese phrasings (ligue, telefonar, chame)',
+        () async {
+      final phrases = <String>[
+        'ligue para João',
+        'telefonar pro João',
+        'chame a Maria',
+      ];
+      for (final phrase in phrases) {
+        final res = await device.tryExecuteNaturalCommand(
+          phrase,
+          confirmAction: (_) async => true,
+        );
+        expect(res?.handled, isTrue, reason: 'Failed for "$phrase"');
+      }
+      expect(
+        nativeCalls.where((c) => c.method == 'placePhoneCall').length,
+        3,
+      );
+
+      final waRes = await device.tryExecuteNaturalCommand(
+        'chamar a Maria pelo whatsapp em vídeo',
+        confirmAction: (_) async => true,
+      );
+      expect(waRes?.handled, isTrue);
+      final waCall =
+          nativeCalls.firstWhere((c) => c.method == 'placeWhatsAppCall');
+      expect((waCall.arguments as Map)['target'], 'Maria');
+      expect((waCall.arguments as Map)['video'], isTrue);
+    });
   });
 
   group('AI tags & Desktop inbound for calls', () {
@@ -292,6 +323,19 @@ void main() {
       final waCall =
           nativeCalls.firstWhere((c) => c.method == 'placeWhatsAppCall');
       expect((waCall.arguments as Map)['video'], isTrue);
+    });
+  });
+
+  group('VoiceConfirmationParser', () {
+    test('recognizes affirmative and negative confirmations safely', () {
+      expect(VoiceConfirmationParser.parse('Sim'), isTrue);
+      expect(VoiceConfirmationParser.parse('Confirmo, pode ligar!'), isTrue);
+      expect(VoiceConfirmationParser.parse('Aprovar'), isTrue);
+      expect(VoiceConfirmationParser.parse('Não'), isFalse);
+      expect(VoiceConfirmationParser.parse('Cancela'), isFalse);
+      expect(VoiceConfirmationParser.parse('Não pode ligar'), isFalse);
+      expect(VoiceConfirmationParser.parse('talvez depois'), isNull);
+      expect(VoiceConfirmationParser.parse('   '), isNull);
     });
   });
 }

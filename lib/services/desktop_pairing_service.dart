@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -14,28 +15,57 @@ class DesktopPairingConfig {
     required this.baseUrl,
     required this.deviceId,
     required this.sharedSecret,
+    this.tailscaleUrl,
     this.allowNonPrivateHost = false,
   });
 
   final String baseUrl;
   final String deviceId;
   final String sharedSecret;
+  final String? tailscaleUrl;
   final bool allowNonPrivateHost;
+
+  /// Endpoints ordenados por prioridade: LAN primeiro (400ms timeout) -> Tailscale fallback.
+  List<String> get endpointCandidates {
+    final out = <String>[];
+    final cleanBase = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final cleanTs = (tailscaleUrl ?? '').trim().replaceAll(RegExp(r'/+$'), '');
+    final baseUri = Uri.tryParse(cleanBase);
+    final baseIsTs =
+        baseUri != null && DesktopPairingService.isTailscaleHost(baseUri.host);
+
+    if (cleanTs.isNotEmpty && baseIsTs) {
+      out.add(cleanBase);
+      return out;
+    }
+    if (cleanBase.isNotEmpty) out.add(cleanBase);
+    if (cleanTs.isNotEmpty && cleanTs != cleanBase) {
+      out.add(cleanTs);
+    }
+    return out;
+  }
 
   Map<String, dynamic> toJson() => {
         'baseUrl': baseUrl,
         'deviceId': deviceId,
         'sharedSecret': sharedSecret,
+        if (tailscaleUrl != null && tailscaleUrl!.trim().isNotEmpty)
+          'tailscaleUrl': tailscaleUrl!.trim(),
         'allowNonPrivateHost': allowNonPrivateHost,
       };
 
-  factory DesktopPairingConfig.fromJson(Map<String, dynamic> json) =>
-      DesktopPairingConfig(
-        baseUrl: (json['baseUrl'] as String? ?? '').trim(),
-        deviceId: (json['deviceId'] as String? ?? '').trim(),
-        sharedSecret: (json['sharedSecret'] as String? ?? ''),
-        allowNonPrivateHost: json['allowNonPrivateHost'] == true,
-      );
+  factory DesktopPairingConfig.fromJson(Map<String, dynamic> json) {
+    final ts = (json['tailscaleUrl'] ?? json['tailscale_url'] ?? '')
+        .toString()
+        .trim();
+    return DesktopPairingConfig(
+      baseUrl: (json['baseUrl'] as String? ?? '').trim(),
+      deviceId: (json['deviceId'] as String? ?? '').trim(),
+      sharedSecret: (json['sharedSecret'] as String? ?? ''),
+      tailscaleUrl: ts.isEmpty ? null : ts,
+      allowNonPrivateHost: json['allowNonPrivateHost'] == true,
+    );
+  }
 }
 
 class DesktopCommandResult {
@@ -68,6 +98,32 @@ class ParsedPairingUri {
   final DesktopPairingConfig config;
   final bool syncKillSwitch;
   final String? killSwitchSecret;
+}
+
+enum DesktopConnectionState {
+  unpaired,
+  offline,
+  authError,
+  online,
+}
+
+class DesktopConnectionStatus {
+  const DesktopConnectionStatus({
+    required this.state,
+    required this.detail,
+    this.config,
+    this.latencyMs,
+    this.checkedAt,
+  });
+
+  final DesktopConnectionState state;
+  final String detail;
+  final DesktopPairingConfig? config;
+  final int? latencyMs;
+  final DateTime? checkedAt;
+
+  bool get isPaired => config != null && state != DesktopConnectionState.unpaired;
+  bool get isOnline => state == DesktopConnectionState.online;
 }
 
 /// Manages authenticated LAN pairing with ULTRON Desktop using HMAC-SHA256
@@ -117,6 +173,27 @@ class DesktopPairingService {
     return uri.scheme == 'https';
   }
 
+  static bool isTailscaleHost(String host) {
+    final lower = host.trim().toLowerCase();
+    if (lower.endsWith('.ts.net')) return true;
+    final parsedIp = InternetAddress.tryParse(lower);
+    if (parsedIp == null || parsedIp.type != InternetAddressType.IPv4) {
+      return false;
+    }
+    final bytes = parsedIp.rawAddress;
+    return bytes.length == 4 && bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127;
+  }
+
+  static Uri toWebSocketUri(
+    String rawHttpUrl, {
+    String path = '/ws/mobile/bridge',
+  }) {
+    final uri = Uri.parse(rawHttpUrl.trim());
+    final wsScheme = uri.scheme == 'https' ? 'wss' : 'ws';
+    final cleanPath = path.startsWith('/') ? path : '/$path';
+    return uri.replace(scheme: wsScheme, path: cleanPath, query: null);
+  }
+
   static bool isLanOrLocalHost(String host) {
     final lower = host.trim().toLowerCase();
     if (ActionGate.isBlockedMetadataHost(lower)) return false;
@@ -128,7 +205,15 @@ class DesktopPairingService {
       return true;
     }
     final parsedIp = InternetAddress.tryParse(lower);
-    if (parsedIp == null || parsedIp.type != InternetAddressType.IPv4) {
+    if (parsedIp == null) return false;
+    if (parsedIp.type == InternetAddressType.IPv6) {
+      final bytes = parsedIp.rawAddress;
+      if (bytes.length == 16 && (bytes[0] & 0xFE) == 0xFC) {
+        return true; // fc00::/7 ULA
+      }
+      return parsedIp.isLoopback;
+    }
+    if (parsedIp.type != InternetAddressType.IPv4) {
       return false;
     }
     final bytes = parsedIp.rawAddress;
@@ -169,6 +254,16 @@ class DesktopPairingService {
         'Endpoint inválido ou fora da rede local (LAN).',
       );
     }
+    final tsUrl = config.tailscaleUrl?.trim() ?? '';
+    if (tsUrl.isNotEmpty &&
+        !isValidEndpoint(
+          tsUrl,
+          allowNonPrivateHost: config.allowNonPrivateHost,
+        )) {
+      throw ArgumentError(
+        'Endpoint Tailscale inválido ou fora da rede privada.',
+      );
+    }
     if (config.deviceId.trim().isEmpty || config.sharedSecret.trim().isEmpty) {
       throw ArgumentError(
           'Device ID e segredo compartilhado são obrigatórios.');
@@ -188,20 +283,54 @@ class DesktopPairingService {
     bool allowNonPrivateHost = false,
   }) {
     final trimmed = raw.trim();
-    final uri = Uri.tryParse(trimmed);
-    if (uri == null ||
-        uri.scheme.toLowerCase() != 'ultron' ||
-        uri.host.toLowerCase() != 'pair') {
-      throw const FormatException(
-        'Link inválido: esperado formato ultron://pair?url=...&device=...&secret=...',
-      );
+    String baseUrl = '';
+    String tailscaleUrl = '';
+    String deviceId = '';
+    String secret = '';
+    String ksParam = '';
+    String ksSecretParam = '';
+
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is Map) {
+          baseUrl = (decoded['url'] ?? decoded['baseUrl'] ?? '').toString().trim();
+          tailscaleUrl = (decoded['tailscaleUrl'] ??
+                  decoded['tailscale_url'] ??
+                  decoded['ts_url'] ??
+                  '')
+              .toString()
+              .trim();
+          deviceId = (decoded['device'] ?? decoded['device_id'] ?? decoded['deviceId'] ?? '')
+              .toString()
+              .trim();
+          secret = (decoded['secret'] ?? decoded['sharedSecret'] ?? '').toString().trim();
+          ksParam = (decoded['ks'] ?? '').toString().trim().toLowerCase();
+          ksSecretParam = (decoded['ks_secret'] ?? '').toString().trim();
+        }
+      } catch (_) {}
     }
 
-    final baseUrl = (uri.queryParameters['url'] ?? '').trim();
-    final deviceId = (uri.queryParameters['device'] ?? '').trim();
-    final secret = (uri.queryParameters['secret'] ?? '').trim();
-    final ksParam = (uri.queryParameters['ks'] ?? '').trim().toLowerCase();
-    final ksSecretParam = (uri.queryParameters['ks_secret'] ?? '').trim();
+    if (baseUrl.isEmpty && deviceId.isEmpty && secret.isEmpty) {
+      final uri = Uri.tryParse(trimmed);
+      if (uri == null ||
+          uri.scheme.toLowerCase() != 'ultron' ||
+          uri.host.toLowerCase() != 'pair') {
+        throw const FormatException(
+          'Link inválido: esperado formato ultron://pair?url=...&device=...&secret=...',
+        );
+      }
+
+      baseUrl = (uri.queryParameters['url'] ?? '').trim();
+      tailscaleUrl = (uri.queryParameters['tailscale_url'] ??
+              uri.queryParameters['ts_url'] ??
+              '')
+          .trim();
+      deviceId = (uri.queryParameters['device'] ?? '').trim();
+      secret = (uri.queryParameters['secret'] ?? '').trim();
+      ksParam = (uri.queryParameters['ks'] ?? '').trim().toLowerCase();
+      ksSecretParam = (uri.queryParameters['ks_secret'] ?? '').trim();
+    }
 
     if (!isValidEndpoint(
       baseUrl,
@@ -209,6 +338,15 @@ class DesktopPairingService {
     )) {
       throw const FormatException(
         'URL do Desktop inválida ou fora da rede local (LAN).',
+      );
+    }
+    if (tailscaleUrl.isNotEmpty &&
+        !isValidEndpoint(
+          tailscaleUrl,
+          allowNonPrivateHost: allowNonPrivateHost,
+        )) {
+      throw const FormatException(
+        'URL Tailscale do Desktop inválida ou fora da rede privada.',
       );
     }
     if (deviceId.isEmpty) {
@@ -227,6 +365,9 @@ class DesktopPairingService {
     return ParsedPairingUri(
       config: DesktopPairingConfig(
         baseUrl: baseUrl.replaceAll(RegExp(r'/+$'), ''),
+        tailscaleUrl: tailscaleUrl.isEmpty
+            ? null
+            : tailscaleUrl.replaceAll(RegExp(r'/+$'), ''),
         deviceId: deviceId,
         sharedSecret: secret,
         allowNonPrivateHost: allowNonPrivateHost,
@@ -898,11 +1039,74 @@ class DesktopPairingService {
     };
   }
 
+  /// Verifica em tempo real se o U.L.T.R.O.N. Desktop pareado está acessível
+  /// e respondendo ao `PING` assinado com HMAC (sem abrir diálogo modal).
+  Future<DesktopConnectionStatus> checkConnection({
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
+    final config = await loadPairing();
+    final checkedAt = _now();
+    if (config == null) {
+      return DesktopConnectionStatus(
+        state: DesktopConnectionState.unpaired,
+        detail: 'Nenhum PC pareado. Escaneie o QR Code no U.L.T.R.O.N. Desktop.',
+        checkedAt: checkedAt,
+      );
+    }
+    if (!isValidEndpoint(
+      config.baseUrl,
+      allowNonPrivateHost: config.allowNonPrivateHost,
+    )) {
+      return DesktopConnectionStatus(
+        state: DesktopConnectionState.offline,
+        config: config,
+        detail: 'Endpoint do PC inválido ou fora da rede local: ${config.baseUrl}',
+        checkedAt: checkedAt,
+      );
+    }
+
+    final sw = Stopwatch()..start();
+    final res = await sendCommand(
+      command: 'PING',
+      args: const <String, dynamic>{},
+      confirm: (_) async => true,
+      timeoutOverride: timeout,
+    );
+    sw.stop();
+
+    if (res.sent) {
+      return DesktopConnectionStatus(
+        state: DesktopConnectionState.online,
+        config: config,
+        latencyMs: sw.elapsedMilliseconds,
+        detail: 'PC conectado em ${config.baseUrl} (${sw.elapsedMilliseconds}ms).',
+        checkedAt: checkedAt,
+      );
+    }
+    if (res.statusCode == 401 || res.statusCode == 403) {
+      return DesktopConnectionStatus(
+        state: DesktopConnectionState.authError,
+        config: config,
+        detail: 'Segredo HMAC recusado pelo Desktop (${config.baseUrl}). Re-escaneie o QR Code.',
+        checkedAt: checkedAt,
+      );
+    }
+    return DesktopConnectionStatus(
+      state: DesktopConnectionState.offline,
+      config: config,
+      detail: res.error ??
+          'PC pareado (${config.baseUrl}), mas offline ou inacessível no momento.',
+      checkedAt: checkedAt,
+    );
+  }
+
   Future<DesktopCommandResult> sendCommand({
     required String command,
     Map<String, dynamic> args = const {},
     required ConfirmationGate confirm,
+    Duration? timeoutOverride,
   }) async {
+    final effectiveTimeout = timeoutOverride ?? requestTimeout;
     final config = await loadPairing();
     if (config == null) {
       return const DesktopCommandResult(
@@ -952,9 +1156,9 @@ class DesktopPairingService {
     final base = config.baseUrl.replaceAll(RegExp(r'/+$'), '');
     final uri = Uri.parse('$base/api/mobile/command');
 
-    final client = HttpClient()..connectionTimeout = requestTimeout;
+    final client = HttpClient()..connectionTimeout = effectiveTimeout;
     try {
-      final req = await client.postUrl(uri).timeout(requestTimeout);
+      final req = await client.postUrl(uri).timeout(effectiveTimeout);
       req.headers.contentType = ContentType.json;
       req.headers.set('X-Ultron-Device', config.deviceId);
       req.headers.set('X-Ultron-Timestamp', timestamp);
@@ -964,9 +1168,9 @@ class DesktopPairingService {
       req.contentLength = encoded.length;
       req.add(encoded);
 
-      final response = await req.close().timeout(requestTimeout);
+      final response = await req.close().timeout(effectiveTimeout);
       final body =
-          await response.transform(utf8.decoder).join().timeout(requestTimeout);
+          await response.transform(utf8.decoder).join().timeout(effectiveTimeout);
       final respSig =
           response.headers.value('x-ultron-signature')?.trim() ?? '';
       final respTs = response.headers.value('x-ultron-timestamp')?.trim() ?? '';
@@ -1021,6 +1225,20 @@ class DesktopPairingService {
         statusCode: response.statusCode,
         responseBody: body,
         verifiedSignature: verified,
+      );
+    } on TimeoutException {
+      return DesktopCommandResult(
+        sent: false,
+        error:
+            'PC em ${config.baseUrl} não respondeu a tempo (verifique se o U.L.T.R.O.N. Desktop está aberto e na mesma rede Wi-Fi/Tailscale).',
+      );
+    } on SocketException catch (e) {
+      return DesktopCommandResult(
+        sent: false,
+        error: redactSecret(
+          'Não foi possível alcançar o PC em ${config.baseUrl} (${e.message}). Verifique o servidor no Desktop ou re-escaneie o QR Code.',
+          config.sharedSecret,
+        ),
       );
     } catch (e) {
       return DesktopCommandResult(

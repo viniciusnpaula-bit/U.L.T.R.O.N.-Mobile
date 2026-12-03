@@ -485,7 +485,9 @@ class ObsidianService {
     DateTime? now,
   }) async {
     final clean = content.trim();
-    if (clean.isEmpty) throw ArgumentError('Preferências não podem ser vazias.');
+    if (clean.isEmpty) {
+      throw ArgumentError('Preferências não podem ser vazias.');
+    }
     final file = File(p.join(root.path, 'Preferencias.md'));
     await _pushSnapshotForFile(file, operation: 'PREFERENCES');
     final refNow = now ?? DateTime.now();

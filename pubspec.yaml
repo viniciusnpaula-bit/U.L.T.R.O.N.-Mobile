@@ -1,7 +1,7 @@
 name: ultron_mobile
 description: U.L.T.R.O.N. Mobile autonomous Android assistant
 publish_to: none
-version: 1.7.0+68
+version: 1.7.4+72
 environment:
   sdk: '>=3.3.0 <4.0.0'
 dependencies:
@@ -28,5 +28,9 @@ dependency_overrides:
   path_provider_android: ">=2.2.5 <2.3.0"
 flutter:
   uses-material-design: true
+  assets:
+    - plugins/plugins.json
+    - assets/cinematics/vision_fusion.html
   shaders:
     - shaders/crimson_core.frag
+    - shaders/fluid_grid.frag

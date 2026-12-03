@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 
 import '../../services/signal_ledger_service.dart';
 import '../../services/smart_notification_triage_service.dart';
+import '../../services/workflow_scheduler_service.dart';
 import '../theme/ultron_theme.dart';
+import '../widgets/scheduled_actions_panel.dart';
 import '../widgets/signal_ledger_panel.dart';
 
 /// Seção Automação: triagem inteligente de notificações em tempo real,
@@ -17,6 +19,16 @@ class AutomationSection extends StatefulWidget {
     required this.onRunSlashCommand,
     this.signalLedger,
     this.onOpenSignalLedger,
+    this.onLoadWorkflows,
+    this.onCreateWorkflow,
+    this.onToggleWorkflowEnabled,
+    this.onDeleteWorkflow,
+    this.onRunWorkflowNow,
+    this.onCheckExactAlarms,
+    this.onOpenExactAlarmSettings,
+    this.onCheckAccessibility,
+    this.onOpenAccessibilitySettings,
+    this.workflowsRefreshNonce = 0,
   });
 
   final NotificationTriageConfig triageConfig;
@@ -26,6 +38,20 @@ class AutomationSection extends StatefulWidget {
   final Future<void> Function(String slashCommand) onRunSlashCommand;
   final SignalLedgerService? signalLedger;
   final VoidCallback? onOpenSignalLedger;
+  final Future<List<WorkflowDefinition>> Function()? onLoadWorkflows;
+  final Future<void> Function({
+    required String name,
+    required String stepsPayload,
+    required String scheduleSpec,
+  })? onCreateWorkflow;
+  final Future<void> Function(int flowId, bool enabled)? onToggleWorkflowEnabled;
+  final Future<void> Function(int flowId)? onDeleteWorkflow;
+  final Future<void> Function(int flowId)? onRunWorkflowNow;
+  final Future<bool> Function()? onCheckExactAlarms;
+  final VoidCallback? onOpenExactAlarmSettings;
+  final Future<bool> Function()? onCheckAccessibility;
+  final VoidCallback? onOpenAccessibilitySettings;
+  final int workflowsRefreshNonce;
 
   @override
   State<AutomationSection> createState() => _AutomationSectionState();
@@ -318,10 +344,29 @@ class _AutomationSectionState extends State<AutomationSection> {
           onTap: () => widget.onRunSlashCommand('/lembretes'),
         ),
         const SizedBox(height: 16),
-        const UltronSectionLabel('Fluxos agendados e checkpoints'),
+        const UltronSectionLabel('Ações e fluxos agendados'),
+        if (widget.onLoadWorkflows != null &&
+            widget.onCreateWorkflow != null &&
+            widget.onToggleWorkflowEnabled != null &&
+            widget.onDeleteWorkflow != null &&
+            widget.onRunWorkflowNow != null) ...[
+          ScheduledActionsPanel(
+            onLoadWorkflows: widget.onLoadWorkflows!,
+            onCreateWorkflow: widget.onCreateWorkflow!,
+            onToggleEnabled: widget.onToggleWorkflowEnabled!,
+            onDeleteWorkflow: widget.onDeleteWorkflow!,
+            onRunWorkflowNow: widget.onRunWorkflowNow!,
+            onCheckExactAlarms: widget.onCheckExactAlarms,
+            onOpenExactAlarmSettings: widget.onOpenExactAlarmSettings,
+            onCheckAccessibility: widget.onCheckAccessibility,
+            onOpenAccessibilitySettings: widget.onOpenAccessibilitySettings,
+            refreshNonce: widget.workflowsRefreshNonce,
+          ),
+          const SizedBox(height: 8),
+        ],
         UltronActionTile(
           icon: Icons.alt_route_rounded,
-          title: 'Listar fluxos agendados',
+          title: 'Listar fluxos agendados no chat',
           subtitle: 'Exibe rotinas cadastradas e pontos de retomada',
           onTap: () => widget.onRunSlashCommand('/fluxo listar'),
         ),

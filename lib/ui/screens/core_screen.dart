@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -10,6 +11,7 @@ import '../../core/security/auth_gate.dart';
 import '../../core/security/pin_vault.dart';
 import '../../models/assistant_persona.dart';
 import '../../models/chat_message.dart';
+import '../../models/execution_route_info.dart';
 import '../../models/tactical_mode.dart';
 import '../../services/ai_provider_service.dart';
 import '../../services/android_actions_service.dart';
@@ -24,33 +26,45 @@ import '../../services/deep_research_service.dart';
 import '../../services/desktop_command_listener.dart';
 import '../../services/desktop_pairing_service.dart';
 import '../../services/device_control_service.dart';
+import '../../services/discreet_mode_service.dart';
 import '../../services/gemini_live_service.dart';
+import '../../services/gesture_config_service.dart';
+import '../../services/knowledge_graph_service.dart';
 import '../../services/nfc_auth_service.dart';
 import '../../services/obsidian_service.dart';
 import '../../services/reminder_service.dart';
+import '../../services/shizuku_bridge_service.dart';
 import '../../services/signal_ledger_service.dart';
 import '../../services/skill_bridge_service.dart';
 import '../../services/slash_command_parser.dart';
 import '../../services/smart_notification_triage_service.dart';
 import '../../services/speech_text.dart';
 import '../../services/stt_service.dart';
+import '../../services/synthesis_protocol_service.dart';
+import '../../services/text_normalization.dart';
 import '../../services/user_preferences_service.dart';
 import '../../services/voice_corrections_service.dart';
 import '../../services/voice_pipeline_controller.dart';
 import '../../services/voice_service.dart';
 import '../../services/voice_shortcuts_service.dart';
+import '../../services/workflow_scheduler_service.dart';
 import '../models/ultron_section.dart';
 import '../sections/automation_section.dart';
 import '../sections/desktop_section.dart';
 import '../sections/engineering_section.dart';
 import '../sections/files_section.dart';
 import '../sections/memory_section.dart';
+import '../sections/plugins_section.dart';
 import '../sections/settings_section.dart';
 import '../theme/ultron_theme.dart';
 import '../widgets/action_confirmation_dialog.dart';
 import '../widgets/core_orb.dart' show CoreOrb, CoreStage, CoreStarfieldBackdrop;
+import '../widgets/focus_directional_gestures.dart';
+import '../widgets/focus_mode_workspace.dart';
+import '../widgets/gesture_config_sheet.dart';
 import '../widgets/signal_ledger_panel.dart';
 import '../widgets/skill_bridge_panel.dart';
+import '../widgets/synthesis_cinematics.dart';
 import '../widgets/telemetry_breakdown_sheet.dart';
 import '../widgets/ultron_navigation_drawer.dart';
 import '../widgets/voice_selector_sheet.dart';
@@ -70,12 +84,14 @@ class _FeedEntry {
     required this.senderLabel,
     required this.text,
     required this.timestamp,
+    this.spokenSummary,
   });
 
   final bool isUser;
   final String senderLabel;
   final String text;
   final String timestamp;
+  final String? spokenSummary;
 }
 
 class CoreScreen extends StatefulWidget {
@@ -87,8 +103,10 @@ class CoreScreen extends StatefulWidget {
     this.captureSource,
     this.sttService,
     this.shaderProgram,
+    this.fluidGridProgram,
+    this.initialFocusMode = false,
     this.announceOnline = false,
-    this.onlineAnnouncement = 'Ultron online. Todos os sistemas prontos.',
+    this.onlineAnnouncement,
   });
 
   final AuthGate gate;
@@ -97,8 +115,10 @@ class CoreScreen extends StatefulWidget {
   final AudioCaptureSource? captureSource;
   final GroqWhisperSttService? sttService;
   final FragmentProgram? shaderProgram;
+  final FragmentProgram? fluidGridProgram;
+  final bool initialFocusMode;
   final bool announceOnline;
-  final String onlineAnnouncement;
+  final String? onlineAnnouncement;
 
   @override
   State<CoreScreen> createState() => _CoreScreenState();
@@ -128,6 +148,7 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
   final providerStore = AiProviderStore();
   late final DeviceControlService deviceService = DeviceControlService(
     authGate: widget.gate,
+    desktopPairingProvider: () => desktopPairing,
     onRequestElevation: _elevateSessionTo,
     onProgressSpeak: (text) async {
       try {
@@ -170,6 +191,7 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
   bool notificationSentinelEnabled = false;
   bool ecoVadSentinelRunning = false;
   bool dynamicIslandEnabled = false;
+  bool _audioDuckingActive = false;
   double speechRms = 0.0;
   String selectedMicLabel = 'Automático (Padrão do Android)';
   VoiceProfile selectedVoiceProfile = VoiceProfile.grave;
@@ -177,8 +199,41 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
   VadProfile vadProfile = VadProfile.balanced;
   int vadHangoverMs = 850;
   final UserPreferencesService _userPrefs = UserPreferencesService();
+  final DiscreetModeService discreetModeService = DiscreetModeService();
+  DiscreetModeState discreetState = const DiscreetModeState.initial();
   NotificationTriageConfig triageConfig = const NotificationTriageConfig();
   String _lastResponsePreview = '';
+
+  late bool focusModeEnabled = widget.initialFocusMode;
+  int? _focusCardIndex;
+  int _shaderShockCounter = 0;
+  ExecutionRouteInfo _lastExecutionRoute = const ExecutionRouteInfo.idle();
+  late final GestureConfigService _gestureConfigService =
+      GestureConfigService(prefs: _userPrefs);
+  GestureConfig _gestureConfig = const GestureConfig();
+  late final FocusDirectionalGestureStore _directionalGestureStore =
+      FocusDirectionalGestureStore(prefs: _userPrefs);
+  FocusDirectionalGestureConfig _directionalGestureConfig =
+      const FocusDirectionalGestureConfig();
+  final KnowledgeGraphService _knowledgeGraphService =
+      const KnowledgeGraphService();
+  KnowledgeGraphSnapshot _knowledgeGraph = const KnowledgeGraphSnapshot.empty();
+  bool _loadingGraph = false;
+  String? _focusedNodeQuery;
+  final ShizukuBridgeService _shizukuService = ShizukuBridgeService();
+  ShizukuAvailability _shizukuAvailability =
+      const ShizukuAvailability.unavailable();
+  String? _pcTelemetrySummary;
+  bool _loadingPhoneTelemetry = false;
+  bool _loadingPcTelemetry = false;
+  List<CalendarEvent> _focusUpcomingEvents = const [];
+  final FocusNode _focusCommandFocusNode = FocusNode();
+  late final SynthesisProtocolService _synthesisService =
+      SynthesisProtocolService(prefs: _userPrefs);
+  SynthesisUnlocksState _unlocksState = const SynthesisUnlocksState();
+  bool _showCobaltGlitch = false;
+  bool _showJarvisReboot = false;
+  bool _showVisionFusionFallback = false;
 
   AssistantPersona get activePersona =>
       AssistantPersona.forWakeProfile(voiceService.wakeWordProfile);
@@ -187,7 +242,18 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
   SessionTelemetry sessionTelemetry = SessionTelemetry.initial();
   TacticalMode activeTacticalMode = TacticalMode.geral;
   bool pcLanConfigured = false;
-  String installedVersion = 'v1.7.0';
+  DesktopConnectionStatus desktopConnectionStatus = const DesktopConnectionStatus(
+    state: DesktopConnectionState.unpaired,
+    detail: 'Nenhum PC conectado no momento.',
+  );
+  bool _checkingDesktopOnEntry = false;
+  bool _pcDisconnectedBannerDismissed = false;
+  bool _wasAuthenticated = false;
+  final Map<String, Completer<bool>> _pendingIslandConfirmations =
+      <String, Completer<bool>>{};
+  DateTime? _lastIslandRmsSentAt;
+  DateTime? _lastPcDisconnectedToastAt;
+  String installedVersion = 'v1.7.1';
   int authFailures = 0;
   bool? hasPinConfigured;
   bool hasDuressPinConfigured = false;
@@ -196,6 +262,7 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
     enabled: false,
   );
   List<NfcTagEntry> nfcTags = const [];
+  int _workflowsRefreshNonce = 0;
   String? _lastShownPipelineError;
   Future<void>? _pendingBgSync;
   List<MobileSkill> mobileSkills = const [];
@@ -204,16 +271,17 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
   VisionAttachment? lastSessionVisionImage;
   String? lastSessionVisionSummary;
 
-  static const _defaultFeed = <_FeedEntry>[
-    _FeedEntry(
-      isUser: false,
-      senderLabel: 'U.L.T.R.O.N.',
-      text: 'Pronto para comandos.',
-      timestamp: 'ONLINE',
-    ),
-  ];
+  static List<_FeedEntry> _buildDefaultFeed(AssistantPersona persona) =>
+      <_FeedEntry>[
+        _FeedEntry(
+          isUser: false,
+          senderLabel: persona.displayName,
+          text: persona.onlineAnnouncement,
+          timestamp: 'ONLINE',
+        ),
+      ];
 
-  List<_FeedEntry> feed = _defaultFeed;
+  late List<_FeedEntry> feed = _buildDefaultFeed(activePersona);
 
   @override
   void initState() {
@@ -237,9 +305,17 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
       onConfirmShortcut: _confirmShortcut,
       onExecuteShortcut: _executeShortcut,
       onTranscript: _handleVoiceTranscript,
+      onWakeWordConfirmed: () async {
+        HapticFeedback.selectionClick();
+        await deviceService.playWakeConfirmationSound();
+      },
+      onSpeechEndDetected: () => unawaited(
+        deviceService.playSoundCue('speech_end'),
+      ),
       onRmsChanged: (rms) {
         if (!mounted) return;
         setState(() => speechRms = rms);
+        _forwardIslandRms(rms);
       },
     )..addListener(_onVoicePipelineChanged);
     voicePipeline.handleLifecycleState(_lifecycleState);
@@ -271,8 +347,10 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
           .catchError((_) => 0),
     );
     if (widget.announceOnline && _isForegroundActive) {
+      final onlinePhrase =
+          widget.onlineAnnouncement ?? activePersona.onlineAnnouncement;
       unawaited(
-        voiceService.speak(widget.onlineAnnouncement).catchError((_) {}),
+        voiceService.speak(onlinePhrase).catchError((_) {}),
       );
     }
     deviceService.setNativeEventHandlers(
@@ -308,6 +386,16 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
       onPairingUriReceived: (uri) =>
           unawaited(_handleIncomingPairingUri(uri)),
       onWorkflowTriggered: (_) => unawaited(_consumePendingWorkflows()),
+      onWorkflowExecutedNatively: (_, summary) {
+        if (!mounted) return;
+        setState(() => _workflowsRefreshNonce++);
+        _appendFeed(_FeedEntry(
+          isUser: false,
+          senderLabel: 'Workflow Scheduler',
+          text: summary,
+          timestamp: _formatTime(DateTime.now()),
+        ));
+      },
       onSpotifyCallbackReceived: (uri) =>
           unawaited(_handleIncomingSpotifyCallbackUri(uri)),
       onFloatingOrbTapped: (requiresUnlock) =>
@@ -316,8 +404,57 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
       onUrgentNotificationDetected: () =>
           unawaited(_consumePendingUrgentNotifications()),
       onTriageConfigChanged: () => unawaited(_loadTriageConfig()),
+      onIslandQuickAction: (action) {
+        if (!mounted) return;
+        if (action == 'undo') {
+          unawaited(_runCommand(UltronCommand.undo));
+        } else if (action == 'cancel' || action == 'cancel_listen') {
+          unawaited(voiceService.stop());
+          unawaited(voicePipeline.stopAll());
+          setState(() => sending = false);
+        } else if (action == 'pause_sentinel') {
+          setState(() => ecoVadSentinelRunning = false);
+        } else if (action == 'resume_sentinel') {
+          setState(() => ecoVadSentinelRunning = true);
+        } else if (action == 'quick_note') {
+          unawaited(_setFocusMode(true, openCardIndex: 4));
+        } else if (action == 'open_telemetry') {
+          unawaited(_setFocusMode(true, openCardIndex: 1));
+        } else if (action == 'open_shizuku') {
+          unawaited(_setFocusMode(true, openCardIndex: 3));
+        } else if (action == 'open_vault') {
+          unawaited(_launchVaultPlugin());
+        }
+      },
+      onIslandConfirmationResult: (confirmId, approved) {
+        final c = _pendingIslandConfirmations.remove(confirmId);
+        if (c != null && !c.isCompleted) {
+          c.complete(approved);
+        }
+      },
     );
     voiceService.onSpeakingChanged = _onVoiceSpeakingChanged;
+    voiceService.isDiscreetSilentCallback = () async {
+      final state = await discreetModeService.refresh();
+      if (mounted &&
+          (state.effectiveSilent != discreetState.effectiveSilent ||
+              state.mode != discreetState.mode ||
+              state.currentWifiSsid != discreetState.currentWifiSsid ||
+              state.headsetConnected != discreetState.headsetConnected)) {
+        setState(() => discreetState = state);
+      }
+      return state.effectiveSilent;
+    };
+    voiceService.onDiscreetSuppressed = (cleanText) async {
+      await discreetModeService.triggerHaptic('confirmed');
+      if (cleanText.isNotEmpty) {
+        await discreetModeService.postSilentSummary(
+          title: '${activePersona.displayName} (Modo Discreto)',
+          body: cleanText,
+        );
+      }
+    };
+    unawaited(_refreshDiscreetModeState());
     desktopCommandListener = DesktopCommandListener(
       pairingService: desktopPairing,
       deviceService: deviceService,
@@ -327,6 +464,8 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
         if (!mounted || !_isForegroundActive) return Future.value(false);
         return _confirmActionSimulation(sim);
       },
+      onStatusChanged: _handleDesktopListenerOutcome,
+      onUnlocksSyncReceived: _applyRemoteUnlocksSync,
       onCommandHandled: (res) {
         if (!mounted) return;
         final now = DateTime.now();
@@ -340,6 +479,7 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
         ));
       },
     );
+    _wasAuthenticated = widget.gate.isAuthenticated;
     widget.gate.addListener(_onAuthGateChanged);
     _syncDesktopListenerState();
     _syncFloatingOrbAuthState();
@@ -353,6 +493,7 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
       unawaited(_consumePendingPairingUri());
       unawaited(_consumePendingNfcUnlock());
       unawaited(_consumePendingWorkflows());
+      unawaited(deviceService.reschedulePendingWorkflowAlarms());
       unawaited(_consumePendingSpotifyCallbackUri());
       unawaited(_loadTriageConfig());
       unawaited(_consumePendingUrgentNotifications());
@@ -389,6 +530,180 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
     HapticFeedback.selectionClick();
     setState(() => triageConfig = next);
     await deviceService.configureSmartNotificationTriage(next.toChannelMap());
+  }
+
+  Future<void> _refreshDiscreetModeState() async {
+    await discreetModeService.loadLocalQuietHours(_userPrefs);
+    final next = await discreetModeService.refresh();
+    if (!mounted) return;
+    setState(() => discreetState = next);
+  }
+
+  Future<void> _cycleDiscreetMode() async {
+    await discreetModeService.triggerHaptic('confirmed');
+    final next = await discreetModeService.cycleMode();
+    if (!mounted) return;
+    setState(() => discreetState = next);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Modo Discreto: ${next.mode.label}'
+          '${next.effectiveSilent ? " (TTS silenciado)" : " (voz ativa)"}',
+          style: const TextStyle(fontSize: 12),
+        ),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  Future<void> _showDiscreetModeSheet() async {
+    await _refreshDiscreetModeState();
+    if (!mounted) return;
+    final ssidController = TextEditingController();
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: UltronColors.surface,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final currentSsid = discreetState.currentWifiSsid;
+          final canAddCurrent = currentSsid.isNotEmpty &&
+              !discreetState.trustedSsids.any(
+                (s) => s.toLowerCase() == currentSsid.toLowerCase(),
+              );
+          return Padding(
+            padding: EdgeInsets.fromLTRB(
+              18,
+              16,
+              18,
+              MediaQuery.viewInsetsOf(ctx).bottom + 20,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Modo Público / Discreto',
+                  style: TextStyle(
+                    color: UltronColors.textPrimary,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  discreetState.effectiveSilent
+                      ? 'Silencioso agora (háptico + resumo na notificação).'
+                      : 'Voz ativa (${discreetState.headsetConnected ? "fone conectado" : discreetState.onTrustedWifi ? "Wi-Fi confiável" : "manual"}).',
+                  style: const TextStyle(
+                    color: UltronColors.textSecondary,
+                    fontSize: 12,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: DiscreetModeSetting.values.map((opt) {
+                    final selected = discreetState.mode == opt;
+                    return ChoiceChip(
+                      label: Text(opt.label),
+                      selected: selected,
+                      onSelected: (_) async {
+                        await discreetModeService.triggerHaptic('confirmed');
+                        final updated = await discreetModeService.setMode(opt);
+                        if (mounted) setState(() => discreetState = updated);
+                        setSheetState(() {});
+                      },
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  'Redes Wi-Fi confiáveis (Auto permite voz em casa)',
+                  style: TextStyle(
+                    color: UltronColors.textSecondary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                if (canAddCurrent)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: OutlinedButton.icon(
+                      onPressed: () async {
+                        final updated = await discreetModeService.setTrustedSsids(
+                          [...discreetState.trustedSsids, currentSsid],
+                        );
+                        if (mounted) setState(() => discreetState = updated);
+                        setSheetState(() {});
+                      },
+                      icon: const Icon(Icons.wifi_rounded, size: 16),
+                      label: Text('Adicionar rede atual ($currentSsid)'),
+                    ),
+                  ),
+                if (discreetState.trustedSsids.isNotEmpty)
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: discreetState.trustedSsids.map((ssid) {
+                      return Chip(
+                        label: Text(ssid, style: const TextStyle(fontSize: 11)),
+                        onDeleted: () async {
+                          final nextList = discreetState.trustedSsids
+                              .where((s) => s != ssid)
+                              .toList();
+                          final updated = await discreetModeService
+                              .setTrustedSsids(nextList);
+                          if (mounted) setState(() => discreetState = updated);
+                          setSheetState(() {});
+                        },
+                      );
+                    }).toList(),
+                  ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: ssidController,
+                        style: const TextStyle(
+                          color: UltronColors.textPrimary,
+                          fontSize: 13,
+                        ),
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          hintText: 'Nome do Wi-Fi (SSID)...',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    ElevatedButton(
+                      onPressed: () async {
+                        final raw = ssidController.text.trim();
+                        if (raw.isEmpty) return;
+                        ssidController.clear();
+                        final updated = await discreetModeService.setTrustedSsids(
+                          [...discreetState.trustedSsids, raw],
+                        );
+                        if (mounted) setState(() => discreetState = updated);
+                        setSheetState(() {});
+                      },
+                      child: const Text('Salvar'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+    ssidController.dispose();
   }
 
   Future<void> _consumePendingUrgentNotifications() async {
@@ -641,6 +956,33 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
     }
   }
 
+  void _forwardIslandRms(double rms) {
+    if (!dynamicIslandEnabled) return;
+    final now = DateTime.now();
+    if (_lastIslandRmsSentAt != null &&
+        now.difference(_lastIslandRmsSentAt!) <
+            const Duration(milliseconds: 80)) {
+      return;
+    }
+    _lastIslandRmsSentAt = now;
+    unawaited(deviceService.updateDynamicIslandRms(rms));
+  }
+
+  void _syncIslandConnectionMeta() {
+    if (!dynamicIslandEnabled) return;
+    final pcStr = desktopConnectionStatus.isOnline
+        ? 'PC: Online (${desktopConnectionStatus.latencyMs ?? 0}ms)'
+        : desktopConnectionStatus.isPaired
+            ? 'PC: Pareado (offline)'
+            : 'PC: Desconectado';
+    unawaited(
+      deviceService.updateDynamicIslandMeta(
+        aiProvider: activeProviderUsed,
+        pcStatus: pcStr,
+      ),
+    );
+  }
+
   void _onVoicePipelineChanged() {
     if (!mounted) return;
     final capturing =
@@ -666,6 +1008,14 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
         speechRms = 0.0;
       }
     });
+    final shouldDuck = voicePipeline.isSingleTurnActive ||
+        voicePipeline.isPushToTalkActive ||
+        (voicePipeline.isContinuousEnabled &&
+            voicePipeline.isContinuityWindowActive);
+    if (shouldDuck != _audioDuckingActive) {
+      _audioDuckingActive = shouldDuck;
+      unawaited(deviceService.setAudioDucking(shouldDuck));
+    }
     final orbState = capturing
         ? 'ouvindo'
         : (voicePipeline.isTranscribing || sending)
@@ -680,7 +1030,18 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
       'falando' => 'speaking',
       _ => 'idle',
     };
-    unawaited(deviceService.updateDynamicIslandState(mode: islandMode));
+    final islandTitle = switch (orbState) {
+      'ouvindo' => '${activePersona.displayName} · Ouvindo...',
+      'processando' => '${activePersona.displayName} · Processando...',
+      'falando' => activePersona.speakingHudCaption,
+      _ => activePersona.displayName,
+    };
+    unawaited(
+      deviceService.updateDynamicIslandState(
+        mode: islandMode,
+        title: islandTitle,
+      ),
+    );
   }
 
   Future<void> _handleVoiceTranscript(String transcript) async {
@@ -754,6 +1115,8 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
         duration: const Duration(seconds: 2),
       ),
     );
+    await deviceService.playWakeConfirmationSound();
+    if (!mounted) return;
     await _startVoiceInput();
   }
 
@@ -897,10 +1260,22 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
       var loadedVadProfile = vadProfile;
       var loadedVadHangover = vadHangoverMs;
       var loadedSpeechStyle = selectedSpeechStyle;
+      var loadedFocusMode = focusModeEnabled;
+      var loadedGestureConfig = _gestureConfig;
+      var loadedDirectionalConfig = _directionalGestureConfig;
+      var loadedUnlocks = _unlocksState;
       try {
         final savedProfile = await _userPrefs.get('vad_profile');
         final savedHangover = await _userPrefs.get('vad_hangover_ms');
         final savedStyle = await _userPrefs.get('speech_style');
+        final savedFocus = await _userPrefs.get('focus_mode_enabled');
+        loadedGestureConfig = await _gestureConfigService.load();
+        loadedDirectionalConfig = await _directionalGestureStore.load();
+        loadedUnlocks = await _synthesisService.load();
+        await discreetModeService.loadLocalQuietHours(_userPrefs);
+        if (!widget.initialFocusMode && savedFocus == 'true') {
+          loadedFocusMode = true;
+        }
         if (savedProfile != null) {
           loadedVadProfile = VadProfile.fromId(savedProfile);
         }
@@ -914,6 +1289,9 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
           loadedSpeechStyle = SpeechStyle.fromId(savedStyle);
         }
       } catch (_) {}
+      unawaited(_refreshKnowledgeGraph());
+      unawaited(_refreshShizukuStatus());
+      unawaited(_refreshFocusCalendar());
       List<MobileSkill> loadedSkills = const [];
       try {
         final obsidian = await ObsidianService.openDefaultVault();
@@ -937,12 +1315,21 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
           loadedMsgs = await deviceService.getRecentMessages(limit: 12);
         }
       } catch (_) {}
+      if (voiceService.wakeWordProfile !=
+          loadedUnlocks.resolvedActiveWakeProfile) {
+        await voiceService.setWakeWordProfile(
+          loadedUnlocks.resolvedActiveWakeProfile,
+        );
+      }
+      final resolvedPersona = AssistantPersona.forWakeProfile(
+        loadedUnlocks.resolvedActiveWakeProfile,
+      );
       unawaited(
         deviceService.setDynamicIslandAccent(
-          activePersona.accentColor.toARGB32(),
+          resolvedPersona.accentColor.toARGB32(),
         ),
       );
-      UltronTheme.setPersona(activePersona);
+      UltronTheme.setPersona(resolvedPersona);
       if (!mounted) return;
       setState(() {
         authFailures = failures;
@@ -955,6 +1342,11 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
         selectedMicLabel = loadedMicName;
         selectedVoiceProfile = voiceService.profile;
         selectedSpeechStyle = loadedSpeechStyle;
+        focusModeEnabled = loadedFocusMode;
+        _gestureConfig = loadedGestureConfig;
+        _directionalGestureConfig = loadedDirectionalConfig;
+        _unlocksState = loadedUnlocks;
+        discreetState = discreetModeService.current;
         vadProfile = loadedVadProfile;
         vadHangoverMs = loadedVadHangover;
         voicePipeline.updateVadConfig(
@@ -968,7 +1360,17 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
         if (lanSecret.isNotEmpty && pcLanSecretController.text.isEmpty) {
           pcLanSecretController.text = lanSecret;
         }
-        pcLanConfigured = desktopCfg != null || lanSecret.isNotEmpty;
+        pcLanConfigured = desktopCfg != null;
+        desktopConnectionStatus = desktopCfg == null
+            ? const DesktopConnectionStatus(
+                state: DesktopConnectionState.unpaired,
+                detail: 'Nenhum PC conectado no momento.',
+              )
+            : DesktopConnectionStatus(
+                state: DesktopConnectionState.offline,
+                config: desktopCfg,
+                detail: 'Verificando conexão real com ${desktopCfg.baseUrl}...',
+              );
         mobileSkills = loadedSkills;
         if (hwStatus != null) {
           deviceStatus = hwStatus;
@@ -987,18 +1389,22 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
                 .map(
                   (m) => _FeedEntry(
                     isUser: m.role == ChatRole.user,
-                    senderLabel:
-                        m.role == ChatRole.user ? 'OPERADOR' : 'U.L.T.R.O.N.',
+                    senderLabel: m.role == ChatRole.user
+                        ? 'OPERADOR'
+                        : resolvedPersona.displayName,
                     text: m.content,
                     timestamp: _formatTime(m.createdAt.toLocal()),
                   ),
                 )
                 .toList()
-            : _defaultFeed;
+            : _buildDefaultFeed(resolvedPersona);
       });
       _applyContextSensors(hwStatus);
       _scrollToBottom();
       unawaited(_syncBackgroundVoiceConfig(enabledProviders: enabledProviders));
+      if (widget.gate.isAuthenticated) {
+        unawaited(_verifyDesktopConnectionOnEntry(showToastIfDisconnected: true));
+      }
     } catch (_) {}
   }
 
@@ -1007,9 +1413,11 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
   }) async {
     try {
       await voiceService.initialize();
-      final providers = enabledProviders ??
-          ((await providerStore.load()).where((p) => p.enabled).toList()
-            ..sort((a, b) => a.priority.compareTo(b.priority)));
+      final allLoaded = enabledProviders ?? await providerStore.load();
+      final providers = allLoaded
+          .where((p) => p.enabled && p.hasUsableCredentials)
+          .toList()
+        ..sort((a, b) => a.priority.compareTo(b.priority));
       final sttCfg = await providerStore.resolveSttConfig();
       final primaryAi = providers.isNotEmpty
           ? providers.first
@@ -1022,6 +1430,14 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
               enabled: true,
               priority: 0,
             );
+      final aiProvidersPayload = providers
+          .map((p) => <String, String>{
+                'name': p.name,
+                'baseUrl': p.baseUrl,
+                'apiKey': p.apiKey,
+                'model': p.model,
+              })
+          .toList(growable: false);
       final fish = voiceService.fishConfig;
       final recentPairs = <Map<String, String>>[];
       for (var i = 0; i + 1 < feed.length; i++) {
@@ -1051,6 +1467,7 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
         whisperMode: nightFocusMode,
         wakeWordProfile: voiceService.wakeWordProfile.id,
         recentHistory: trimmedPairs.isEmpty ? null : trimmedPairs,
+        aiProviders: aiProvidersPayload,
       );
     } catch (_) {}
   }
@@ -1120,20 +1537,210 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _selectPersonaProfile(WakeWordProfile profile) async {
+    if (!_unlocksState.isProfileUnlocked(profile)) return;
     HapticFeedback.selectionClick();
     await voiceService.setWakeWordProfile(profile);
+    final updatedUnlocks = await _synthesisService.setActiveProfile(profile);
     final persona = AssistantPersona.forWakeProfile(profile);
     UltronTheme.setPersona(persona);
     if (!mounted) return;
     setState(() {
+      _unlocksState = updatedUnlocks;
       selectedSpeechStyle = persona.defaultStyle;
+      _shaderShockCounter++;
     });
     try {
       await _userPrefs.set('speech_style', persona.defaultStyle.id);
     } catch (_) {}
     unawaited(_syncBackgroundVoiceConfig());
     unawaited(
+      VaultLauncherBridge.playSfx(
+        event: 'modeSwitch',
+        activePersona: persona,
+      ),
+    );
+    unawaited(
       deviceService.setDynamicIslandAccent(persona.accentColor.toARGB32()),
+    );
+    unawaited(deviceService.syncUnlocksToDesktop(updatedUnlocks.toJson()));
+    unawaited(_syncFocusIslandContinuity());
+    if (!discreetState.effectiveSilent && isAudioOn) {
+      unawaited(voiceService.speak(persona.onlineAnnouncement).catchError((_) {}));
+    }
+  }
+
+  Future<void> _applyRemoteUnlocksSync(Map<String, dynamic> remoteMap) async {
+    final merged = await _synthesisService.mergeRemoteSync(remoteMap);
+    final targetProfile = merged.resolvedActiveWakeProfile;
+    await voiceService.setWakeWordProfile(targetProfile);
+    final persona = AssistantPersona.forWakeProfile(targetProfile);
+    UltronTheme.setPersona(persona);
+    if (!mounted) return;
+    setState(() => _unlocksState = merged);
+    unawaited(deviceService.setDynamicIslandAccent(persona.accentColor.toARGB32()));
+    unawaited(_syncFocusIslandContinuity());
+  }
+
+  Future<void> _completeJarvisUnlock() async {
+    final nextState = _synthesisService.state;
+    await voiceService.setWakeWordProfile(WakeWordProfile.jarvis);
+    final persona = AssistantPersona.jarvis;
+    UltronTheme.setPersona(persona);
+    if (!mounted) return;
+    setState(() {
+      _showJarvisReboot = false;
+      _unlocksState = nextState;
+      selectedSpeechStyle = persona.defaultStyle;
+      _shaderShockCounter++;
+    });
+    unawaited(_syncBackgroundVoiceConfig());
+    unawaited(deviceService.setDynamicIslandAccent(persona.accentColor.toARGB32()));
+    unawaited(deviceService.syncUnlocksToDesktop(nextState.toJson()));
+    unawaited(_syncFocusIslandContinuity());
+    _appendFeed(
+      _FeedEntry(
+        isUser: false,
+        senderLabel: persona.displayName,
+        text: SynthesisProtocolService.provoke3JarvisReply,
+        timestamp: _formatTime(DateTime.now()),
+      ),
+    );
+    if (!discreetState.effectiveSilent && isAudioOn) {
+      await voiceService.speak(SynthesisProtocolService.provoke3JarvisReply);
+    }
+  }
+
+  Future<void> _handleSmartIslandHoldComplete() async {
+    final res = _synthesisService.completeSmartIslandHold();
+    if (res.feedback == SmartIslandSecretFeedback.blockedHint) {
+      if (mounted) {
+        setState(() => _shaderShockCounter++);
+      }
+      _appendFeed(
+        _FeedEntry(
+          isUser: false,
+          senderLabel: activePersona.displayName,
+          text: res.message,
+          timestamp: _formatTime(DateTime.now()),
+        ),
+      );
+      if (!discreetState.effectiveSilent && isAudioOn) {
+        await voiceService.speak(res.message);
+      }
+      return;
+    }
+    if (res.feedback == SmartIslandSecretFeedback.triggerFusion) {
+      await _runVisionFusionSequence();
+    }
+  }
+
+  Future<void> _runVisionFusionSequence() async {
+    if (!mounted) return;
+    unawaited(
+      VaultLauncherBridge.playSfx(
+        event: 'visionFusion',
+        activePersona: AssistantPersona.visao,
+      ),
+    );
+    final playedNatively = await deviceService.playVisionFusionCinematic();
+    if (!mounted) return;
+    if (playedNatively) {
+      await _finalizeVisionAwakening();
+    } else {
+      setState(() => _showVisionFusionFallback = true);
+    }
+  }
+
+  Future<void> _finalizeVisionAwakening() async {
+    final updated = await _synthesisService.markVisaoUnlocked();
+    await voiceService.setWakeWordProfile(WakeWordProfile.visao);
+    final persona = AssistantPersona.visao;
+    UltronTheme.setPersona(persona);
+    if (!mounted) return;
+    setState(() {
+      _showVisionFusionFallback = false;
+      _unlocksState = updated;
+      selectedSpeechStyle = persona.defaultStyle;
+      _shaderShockCounter++;
+    });
+    unawaited(_syncBackgroundVoiceConfig());
+    unawaited(deviceService.setDynamicIslandAccent(persona.accentColor.toARGB32()));
+    unawaited(deviceService.syncUnlocksToDesktop(updated.toJson()));
+    unawaited(_syncFocusIslandContinuity());
+    _appendFeed(
+      _FeedEntry(
+        isUser: false,
+        senderLabel: persona.displayName,
+        text: SynthesisProtocolService.visionOfficialAwakeningLine,
+        timestamp: _formatTime(DateTime.now()),
+      ),
+    );
+    if (!discreetState.effectiveSilent && isAudioOn) {
+      await voiceService.speak(
+        SynthesisProtocolService.visionOfficialAwakeningLine,
+      );
+    }
+  }
+
+  Future<void> _confirmAndResetSynthesis() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: UltronColors.surface,
+        title: const Text(
+          'Resetar Protocolo Síntese?',
+          style: TextStyle(color: UltronColors.textPrimary),
+        ),
+        content: const Text(
+          'O aplicativo voltará ao Nível 0 (apenas U.L.T.R.O.N. visível), bloqueando novamente J.A.R.V.I.S. e V.I.S.Ã.O. para que você possa refazer os desbloqueios e cinemáticas.',
+          style: TextStyle(color: UltronColors.textSecondary, fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: UltronColors.crimson,
+              foregroundColor: UltronColors.textPrimary,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Resetar'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    final resetState = await _synthesisService.reset();
+    await voiceService.setWakeWordProfile(WakeWordProfile.ultron);
+    UltronTheme.setPersona(AssistantPersona.ultron);
+    if (!mounted) return;
+    setState(() {
+      _unlocksState = resetState;
+      selectedSpeechStyle = AssistantPersona.ultron.defaultStyle;
+      _shaderShockCounter++;
+    });
+    try {
+      await _userPrefs.set('speech_style', AssistantPersona.ultron.defaultStyle.id);
+    } catch (_) {}
+    if (!mounted) return;
+    unawaited(_syncBackgroundVoiceConfig());
+    unawaited(
+      deviceService.setDynamicIslandAccent(
+        AssistantPersona.ultron.accentColor.toARGB32(),
+      ),
+    );
+    unawaited(_syncFocusIslandContinuity());
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'Protocolo Síntese resetado para o Nível 0 (U.L.T.R.O.N.).',
+          style: TextStyle(fontSize: 11),
+        ),
+        duration: Duration(seconds: 3),
+      ),
     );
   }
 
@@ -1687,9 +2294,196 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
     });
   }
 
+  void _handleDesktopListenerOutcome(DesktopPollOutcome outcome) {
+    if (!mounted) return;
+    if (outcome == DesktopPollOutcome.noContent ||
+        outcome == DesktopPollOutcome.commandHandled) {
+      if (desktopConnectionStatus.state != DesktopConnectionState.online) {
+        unawaited(
+          _verifyDesktopConnectionOnEntry(showToastIfDisconnected: false),
+        );
+      }
+    } else if (outcome == DesktopPollOutcome.unpaired) {
+      const next = DesktopConnectionStatus(
+        state: DesktopConnectionState.unpaired,
+        detail: 'Nenhum PC conectado no momento.',
+      );
+      deviceService.updateKnownDesktopStatus(next);
+      setState(() {
+        pcLanConfigured = false;
+        desktopConnectionStatus = next;
+      });
+    } else if (outcome == DesktopPollOutcome.transientError &&
+        desktopConnectionStatus.isOnline) {
+      unawaited(
+        _verifyDesktopConnectionOnEntry(showToastIfDisconnected: false),
+      );
+    }
+  }
+
+  Future<void> _verifyDesktopConnectionOnEntry({
+    bool showToastIfDisconnected = false,
+    bool forceCheck = false,
+  }) async {
+    if (!mounted || !widget.gate.isAuthenticated) return;
+    if (_checkingDesktopOnEntry && !forceCheck) return;
+    _checkingDesktopOnEntry = true;
+    try {
+      DesktopConnectionStatus status;
+      try {
+        status = await desktopPairing.checkConnection(
+          timeout: const Duration(seconds: 3),
+        );
+      } catch (_) {
+        status = const DesktopConnectionStatus(
+          state: DesktopConnectionState.unpaired,
+          detail: 'Nenhum PC conectado no momento.',
+        );
+      }
+      deviceService.updateKnownDesktopStatus(status);
+      if (!mounted) return;
+      setState(() {
+        pcLanConfigured = status.isPaired;
+        desktopConnectionStatus = status;
+        if (status.isOnline) {
+          _pcDisconnectedBannerDismissed = false;
+        }
+      });
+      _syncIslandConnectionMeta();
+
+      if (showToastIfDisconnected &&
+          !status.isOnline &&
+          _isForegroundActive) {
+        final now = DateTime.now();
+        final recentlyShown = _lastPcDisconnectedToastAt != null &&
+            now.difference(_lastPcDisconnectedToastAt!) <
+                const Duration(seconds: 4);
+        if (!recentlyShown) {
+          _lastPcDisconnectedToastAt = now;
+          final warningMsg = !status.isPaired
+              ? 'Nenhum PC conectado. Pareie via QR Code em Desktop.'
+              : status.state == DesktopConnectionState.authError
+                  ? 'Pareamento com o PC recusado. Re-escaneie o QR Code.'
+                  : 'PC desconectado (${status.config?.baseUrl ?? 'LAN'} não respondeu).';
+          try {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  '⚠️ $warningMsg',
+                  style: const TextStyle(fontSize: 11.5),
+                ),
+                duration: const Duration(seconds: 3),
+                action: SnackBarAction(
+                  label: 'PAREAR QR',
+                  onPressed: () => unawaited(_runCommand(UltronCommand.desktop)),
+                ),
+              ),
+            );
+          } catch (_) {}
+        }
+      }
+    } finally {
+      _checkingDesktopOnEntry = false;
+    }
+  }
+
+  Widget _buildPcDisconnectedBanner() {
+    final status = desktopConnectionStatus;
+    final title = !status.isPaired
+        ? 'Nenhum PC conectado'
+        : status.state == DesktopConnectionState.authError
+            ? 'PC desconectado (assinatura inválida)'
+            : 'PC offline ou fora da rede';
+    final sub = !status.isPaired
+        ? 'Escaneie o QR Code do Desktop para enviar comandos ao PC.'
+        : '${status.config?.baseUrl ?? 'LAN'} não respondeu — verifique o PC ou re-escaneie o QR.';
+
+    return Container(
+      key: const Key('pc_disconnected_banner'),
+      margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1F160A),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: const Color(0xFFF59E0B).withValues(alpha: 0.55),
+        ),
+      ),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.desktop_access_disabled_rounded,
+            color: Color(0xFFFBBF24),
+            size: 17,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    color: Color(0xFFFDE68A),
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Text(
+                  sub,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Color(0xFFD6D3D1),
+                    fontSize: 10.5,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          TextButton(
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: () => unawaited(_runCommand(UltronCommand.desktop)),
+            child: const Text(
+              'PAREAR',
+              style: TextStyle(
+                color: Color(0xFFFBBF24),
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          IconButton(
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+            tooltip: 'Ocultar aviso nesta sessão',
+            onPressed: () =>
+                setState(() => _pcDisconnectedBannerDismissed = true),
+            icon: const Icon(
+              Icons.close,
+              size: 15,
+              color: Color(0xFFA8A29E),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _onAuthGateChanged() {
     _syncDesktopListenerState();
     _syncFloatingOrbAuthState();
+    final nowAuth = widget.gate.isAuthenticated;
+    final becameAuthenticated = !_wasAuthenticated && nowAuth;
+    _wasAuthenticated = nowAuth;
+    if (becameAuthenticated) {
+      unawaited(_verifyDesktopConnectionOnEntry(showToastIfDisconnected: true));
+    }
     if (mounted) {
       setState(() {});
     }
@@ -2104,8 +2898,13 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
           ),
         );
       }
+      if (widget.gate.isAuthenticated &&
+          (sending || listeningVoice || voiceService.isSpeaking || focusModeEnabled)) {
+        unawaited(_syncFocusIslandContinuity());
+      }
     } else {
       unawaited(deviceService.setBackgroundResponseState(active: false));
+      unawaited(_refreshDiscreetModeState());
       unawaited(_syncPendingBackgroundTurns());
       unawaited(_consumePendingUrgentNotifications());
       _consumePendingWakeWord();
@@ -2113,13 +2912,21 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
       unawaited(_consumePendingTileAction());
       unawaited(_consumePendingNfcUnlock());
       unawaited(_consumePendingWorkflows());
+      unawaited(deviceService.reschedulePendingWorkflowAlarms());
       unawaited(_consumePendingSpotifyCallbackUri());
       desktopCommandListener.wakeUp();
+      if (widget.gate.isAuthenticated) {
+        _pcDisconnectedBannerDismissed = false;
+        unawaited(_verifyDesktopConnectionOnEntry(showToastIfDisconnected: true));
+      }
     }
   }
 
   @override
   void dispose() {
+    if (focusModeEnabled) {
+      unawaited(_setNativeHeadsUpSuppressed(false));
+    }
     widget.gate.removeListener(_onAuthGateChanged);
     desktopCommandListener.stop();
     WidgetsBinding.instance.removeObserver(this);
@@ -2145,7 +2952,12 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
       voiceService.onSpeakingChanged = null;
     }
     unawaited(deviceService.setBackgroundResponseState(active: false));
+    if (_audioDuckingActive) {
+      _audioDuckingActive = false;
+      unawaited(deviceService.setAudioDucking(false));
+    }
     voiceService.stop();
+    _focusCommandFocusNode.dispose();
     commandController.dispose();
     quickNoteController.dispose();
     duressPinController.dispose();
@@ -2242,9 +3054,275 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
     widget.gate.lock();
   }
 
-  void _appendFeed(_FeedEntry entry) {
+  Future<void> _setFocusMode(bool enabled, {int? openCardIndex}) async {
+    if (!mounted) return;
     setState(() {
-      feed = [...feed, entry];
+      focusModeEnabled = enabled;
+      if (openCardIndex != null) {
+        _focusCardIndex = openCardIndex;
+      } else if (!enabled) {
+        _focusCardIndex = null;
+      }
+      _shaderShockCounter++;
+    });
+    try {
+      await _userPrefs.set('focus_mode_enabled', enabled ? 'true' : 'false');
+    } catch (_) {}
+    unawaited(
+      VaultLauncherBridge.playSfx(
+        event: 'modeSwitch',
+        activePersona: activePersona,
+      ),
+    );
+    unawaited(_setNativeHeadsUpSuppressed(enabled));
+    unawaited(_syncFocusIslandContinuity());
+  }
+
+  Future<void> _setNativeHeadsUpSuppressed(bool suppressed) async {
+    try {
+      await const MethodChannel('com.viniciusnpaula.ultron_mobile/device')
+          .invokeMethod<dynamic>('setHeadsUpSuppressed', {
+        'suppressed': suppressed,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _launchVaultPlugin() async {
+    final launched = await VaultLauncherBridge.openVault(
+      activePersona: activePersona,
+      discreetMode: discreetState.effectiveSilent,
+    );
+    if (!mounted) return;
+    if (!launched) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Plugin Cofre (ultron-vault) não instalado ou assinatura incompatível.',
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _syncFocusIslandContinuity() async {
+    final activeState = sending
+        ? 'thinking'
+        : listeningVoice
+            ? 'listening'
+            : voiceService.isSpeaking
+                ? 'speaking'
+                : 'idle';
+    final label = _lastResponsePreview.isNotEmpty
+        ? _lastResponsePreview
+        : discreetState.effectiveSilent
+            ? 'Modo Discreto ativo'
+            : '${activePersona.displayName} ativo';
+    await deviceService.syncFocusIsland(
+      profileId: activePersona.wakeProfile.id,
+      accentColor: activePersona.accentColor.toARGB32(),
+      state: activeState,
+      activeLabel: label,
+    );
+  }
+
+  Future<void> _openGestureConfigSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: UltronColors.surface,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (_) => GestureConfigSheet(
+        config: _gestureConfig,
+        accentColor: _accent,
+        directionalConfig: _directionalGestureConfig,
+        onUpdateSlot: (slot, action) async {
+          final updated = await _gestureConfigService.updateSlot(slot, action);
+          if (!mounted) return;
+          setState(() => _gestureConfig = updated);
+        },
+        onUpdateDirection: (dir, action) async {
+          final updated = await _directionalGestureStore.save(
+            _directionalGestureConfig.copyWithDirection(dir, action),
+          );
+          if (!mounted) return;
+          setState(() => _directionalGestureConfig = updated);
+        },
+        onUpdateVaultTrigger: (mode) async {
+          final updated = await _directionalGestureStore.save(
+            _directionalGestureConfig.copyWithVaultTrigger(mode),
+          );
+          if (!mounted) return;
+          setState(() => _directionalGestureConfig = updated);
+        },
+        onOpenVault: () => unawaited(_launchVaultPlugin()),
+        onReset: () async {
+          final updated = await _gestureConfigService.resetDefaults();
+          final updatedDir = await _directionalGestureStore.save(
+            const FocusDirectionalGestureConfig(),
+          );
+          if (!mounted) return;
+          setState(() {
+            _gestureConfig = updated;
+            _directionalGestureConfig = updatedDir;
+          });
+        },
+      ),
+    );
+  }
+
+  Future<void> _toggleQuietHours() async {
+    final next = await discreetModeService.configureQuietHours(
+      enabled: !discreetState.quietHoursEnabled,
+      startHour: discreetState.quietStartHour,
+      endHour: discreetState.quietEndHour,
+      prefs: _userPrefs,
+    );
+    if (!mounted) return;
+    setState(() => discreetState = next);
+  }
+
+  Future<void> _cycleQuietHoursPreset() async {
+    final nextWindow = switch ((
+      discreetState.quietStartHour,
+      discreetState.quietEndHour,
+    )) {
+      (22, 7) => (23, 6),
+      (23, 6) => (13, 15),
+      _ => (22, 7),
+    };
+    final next = await discreetModeService.configureQuietHours(
+      enabled: discreetState.quietHoursEnabled,
+      startHour: nextWindow.$1,
+      endHour: nextWindow.$2,
+      prefs: _userPrefs,
+    );
+    if (!mounted) return;
+    setState(() => discreetState = next);
+  }
+
+  Future<void> _refreshKnowledgeGraph() async {
+    if (_loadingGraph) return;
+    if (mounted) setState(() => _loadingGraph = true);
+    try {
+      final snap = await _knowledgeGraphService.loadFromVault();
+      if (!mounted) return;
+      setState(() => _knowledgeGraph = snap);
+    } finally {
+      if (mounted) setState(() => _loadingGraph = false);
+    }
+  }
+
+  Future<void> _refreshShizukuStatus() async {
+    final status = await _shizukuService.inspectStatus();
+    if (!mounted) return;
+    setState(() => _shizukuAvailability = status);
+  }
+
+  Future<void> _refreshFocusCalendar() async {
+    try {
+      final events = await deviceService.getCalendarEvents(daysAhead: 2);
+      if (!mounted) return;
+      setState(() => _focusUpcomingEvents = events);
+    } catch (_) {}
+  }
+
+  Future<void> _refreshPhoneTelemetryForFocus() async {
+    if (_loadingPhoneTelemetry) return;
+    if (mounted) setState(() => _loadingPhoneTelemetry = true);
+    try {
+      await _refreshDeviceStatus();
+    } finally {
+      if (mounted) setState(() => _loadingPhoneTelemetry = false);
+    }
+  }
+
+  Future<void> _refreshPcTelemetryForFocus() async {
+    if (_loadingPcTelemetry) return;
+    if (mounted) setState(() => _loadingPcTelemetry = true);
+    try {
+      await _verifyDesktopConnectionOnEntry(
+        showToastIfDisconnected: false,
+        forceCheck: true,
+      );
+      final res = await deviceService.sendDesktopBridgeCommand(
+        command: 'PING',
+        actor: 'focus_telemetry',
+        skipLocalConfirm: true,
+      );
+      if (!mounted) return;
+      setState(() {
+        _pcTelemetrySummary = res.sent
+            ? ((res.responseBody ?? '').trim().isNotEmpty
+                ? res.responseBody!.trim()
+                : 'Heartbeat PC OK (HTTP ${res.statusCode ?? 200})')
+            : (res.error ?? 'PC Desktop sem resposta no momento.');
+      });
+    } catch (e) {
+      if (mounted) setState(() => _pcTelemetrySummary = 'Erro: $e');
+    } finally {
+      if (mounted) setState(() => _loadingPcTelemetry = false);
+    }
+  }
+
+  Future<ShizukuActionResult> _executeShizukuVoiceCommand(
+    ShizukuVoiceCommand cmd,
+  ) async {
+    final result = switch (cmd.kind) {
+      'rotation_lock' => await _shizukuService.setRotationLocked(cmd.enabled),
+      'wifi' => await _shizukuService.setWifiEnabled(cmd.enabled),
+      'bluetooth' => await _shizukuService.setBluetoothEnabled(cmd.enabled),
+      'mute_notifications' => await _shizukuService.setAppNotificationsMuted(
+          packageOrApp: cmd.packageOrApp,
+          muted: cmd.enabled,
+        ),
+      'force_stop' => await _shizukuService.forceStopPackage(cmd.packageOrApp),
+      _ => const ShizukuActionResult(
+          success: false,
+          message: 'Ação Shizuku não reconhecida.',
+        ),
+    };
+    await _refreshShizukuStatus();
+    return result;
+  }
+
+  Future<void> _navigateFocusMaps(String destination) async {
+    final clean = destination.trim();
+    if (clean.isEmpty) {
+      await deviceService.tryExecuteNaturalCommand('abrir maps');
+      return;
+    }
+    final encoded = Uri.encodeComponent(clean);
+    await deviceService.openUrl(
+      'https://www.google.com/maps/search/?api=1&query=$encoded',
+    );
+  }
+
+  void _appendFeed(_FeedEntry entry) {
+    var resolved = entry;
+    if (!entry.isUser &&
+        entry.spokenSummary == null &&
+        entry.timestamp != 'ONLINE') {
+      final summary = CognicaoService.buildSpokenSummary(entry.text);
+      if (summary.wasCondensed) {
+        resolved = _FeedEntry(
+          isUser: entry.isUser,
+          senderLabel: entry.senderLabel,
+          text: entry.text,
+          timestamp: entry.timestamp,
+          spokenSummary: summary.spokenSummary,
+        );
+      }
+    }
+    setState(() {
+      feed = [...feed, resolved];
+      if (!entry.isUser && entry.timestamp != 'ONLINE' && focusModeEnabled) {
+        _shaderShockCounter++;
+        if (discreetState.effectiveSilent) {
+          _focusCardIndex = 0;
+        }
+      }
     });
     _scrollToBottom();
   }
@@ -2355,6 +3433,7 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
       if (res.speakText != null) {
         await voiceService.speak(res.speakText!);
       }
+      unawaited(deviceService.playSoundCue('action_done'));
     }
     await _refreshDeviceStatus();
   }
@@ -2467,8 +3546,195 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
       return;
     }
 
-    // 2. Natural language stage transitions (matching ultron_mobile_interface.tsx)
+    // 1.5 Protocolo Síntese — Fast-Path local de provocação 3x ("Jarvis")
+    if (attachedVision == null) {
+      final provSw = Stopwatch()..start();
+      final provoke = await _synthesisService.evaluateInputForProvocation(text);
+      if (provoke.handled) {
+        provSw.stop();
+        _appendFeed(
+          _FeedEntry(
+            isUser: true,
+            senderLabel: 'OPERADOR',
+            text: text,
+            timestamp: timeStr,
+          ),
+        );
+        if (mounted) {
+          setState(() {
+            _lastExecutionRoute = ExecutionRouteInfo(
+              isLocalFastPath: true,
+              providerLabel: 'LOCAL',
+              latencyMs: provSw.elapsedMilliseconds.clamp(1, 149),
+            );
+            if (provoke.triggerCrimsonShockwave) {
+              _shaderShockCounter++;
+            }
+            if (provoke.triggerCobaltGlitch) {
+              _showCobaltGlitch = true;
+            }
+            if (provoke.stage == ProvocationStage.thirdUnlock) {
+              _showJarvisReboot = true;
+              unawaited(
+                VaultLauncherBridge.playSfx(
+                  event: 'jarvisTakeover',
+                  activePersona: AssistantPersona.jarvis,
+                ),
+              );
+            }
+          });
+        }
+        if (provoke.ultronReply.isNotEmpty) {
+          _appendFeed(
+            _FeedEntry(
+              isUser: false,
+              senderLabel: activePersona.displayName,
+              text: provoke.ultronReply,
+              timestamp: timeStr,
+            ),
+          );
+          if (!discreetState.effectiveSilent && isAudioOn) {
+            unawaited(voiceService.speak(provoke.ultronReply).catchError((_) {}));
+          }
+        }
+        return;
+      }
+    }
+
+    // 2. Natural language stage transitions & Focus Mode fast-path
+    final localSw = Stopwatch()..start();
     final lower = text.toLowerCase();
+    if (attachedVision == null &&
+        RegExp(r'\b(sair\s+do\s+modo\s+foco|desativar\s+modo\s+foco|modo\s+cl[aá]ssico)\b')
+            .hasMatch(lower)) {
+      _appendFeed(
+        _FeedEntry(
+          isUser: true,
+          senderLabel: 'OPERADOR',
+          text: text,
+          timestamp: timeStr,
+        ),
+      );
+      localSw.stop();
+      setState(() {
+        _lastExecutionRoute = ExecutionRouteInfo(
+          isLocalFastPath: true,
+          providerLabel: 'LOCAL',
+          latencyMs: localSw.elapsedMilliseconds.clamp(1, 149),
+        );
+      });
+      await _setFocusMode(false);
+      _appendFeed(
+        _FeedEntry(
+          isUser: false,
+          senderLabel: 'Interface Engine',
+          text: 'Modo Clássico restaurado.',
+          timestamp: timeStr,
+        ),
+      );
+      return;
+    }
+
+    if (attachedVision == null &&
+        RegExp(r'\b(ativar\s+modo\s+foco|abrir\s+modo\s+foco|modo\s+foco)\b')
+            .hasMatch(lower)) {
+      _appendFeed(
+        _FeedEntry(
+          isUser: true,
+          senderLabel: 'OPERADOR',
+          text: text,
+          timestamp: timeStr,
+        ),
+      );
+      localSw.stop();
+      setState(() {
+        _lastExecutionRoute = ExecutionRouteInfo(
+          isLocalFastPath: true,
+          providerLabel: 'LOCAL',
+          latencyMs: localSw.elapsedMilliseconds.clamp(1, 149),
+        );
+      });
+      await _setFocusMode(true);
+      return;
+    }
+
+    final graphFocusMatch = attachedVision == null
+        ? RegExp(
+            r'focar\s+(?:no\s+)?n[oó]\s+(.+)$',
+            caseSensitive: false,
+          ).firstMatch(text.trim())
+        : null;
+    if (graphFocusMatch != null) {
+      final query = (graphFocusMatch.group(1) ?? '').trim();
+      _appendFeed(
+        _FeedEntry(
+          isUser: true,
+          senderLabel: 'OPERADOR',
+          text: text,
+          timestamp: timeStr,
+        ),
+      );
+      if (_knowledgeGraph.isEmpty) {
+        await _refreshKnowledgeGraph();
+      }
+      localSw.stop();
+      setState(() {
+        _focusedNodeQuery = query;
+        _lastExecutionRoute = ExecutionRouteInfo(
+          isLocalFastPath: true,
+          providerLabel: 'LOCAL',
+          latencyMs: localSw.elapsedMilliseconds.clamp(1, 149),
+        );
+      });
+      await _setFocusMode(true, openCardIndex: 2);
+      _appendFeed(
+        _FeedEntry(
+          isUser: false,
+          senderLabel: 'Grafo Obsidian',
+          text: 'Focando no nó "$query" no Grafo de Conhecimento.',
+          timestamp: timeStr,
+        ),
+      );
+      return;
+    }
+
+    final shizukuVoice = attachedVision == null
+        ? ShizukuBridgeService.parseVoiceSystemCommand(text)
+        : null;
+    if (shizukuVoice != null) {
+      _appendFeed(
+        _FeedEntry(
+          isUser: true,
+          senderLabel: 'OPERADOR',
+          text: text,
+          timestamp: timeStr,
+        ),
+      );
+      final shizukuRes = await _executeShizukuVoiceCommand(shizukuVoice);
+      localSw.stop();
+      if (mounted) {
+        setState(() {
+          _lastExecutionRoute = ExecutionRouteInfo(
+            isLocalFastPath: true,
+            providerLabel: 'SHIZUKU',
+            latencyMs: localSw.elapsedMilliseconds.clamp(1, 149),
+          );
+        });
+      }
+      _appendFeed(
+        _FeedEntry(
+          isUser: false,
+          senderLabel: 'Shizuku Bridge',
+          text: shizukuRes.message,
+          timestamp: timeStr,
+        ),
+      );
+      if (!discreetState.effectiveSilent && isAudioOn) {
+        await voiceService.speak(shizukuRes.message);
+      }
+      return;
+    }
+
     if (lower.contains('palco') ||
         lower.contains('documento') ||
         lower.contains('mostrar relatório')) {
@@ -2519,7 +3785,7 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
     // 2b. Unified Morning Briefing natural trigger ("bom dia", "briefing matinal", "resumo do dia")
     if (attachedVision == null &&
         RegExp(
-          r'^(?:(?:ei|oi|ol[aá]|ok)\s+ultron[,\s]+)?(?:bom\s+dia(?:\s+ultron)?|briefing(?:\s+matinal|\s+do\s+dia)?|resumo\s+(?:matinal|do\s+dia)|meu\s+briefing)[!?.]*$',
+          r'^(?:(?:ei|oi|ol[aá]|ok)\s+(?:ultron|jarvis|vis[aã]o)[,\s]+)?(?:bom\s+dia(?:\s+(?:ultron|jarvis|vis[aã]o))?|briefing(?:\s+matinal|\s+do\s+dia)?|resumo\s+(?:matinal|do\s+dia)|meu\s+briefing)[!?.]*$',
           caseSensitive: false,
         ).hasMatch(text.trim())) {
       _appendFeed(
@@ -2542,6 +3808,16 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
           )
         : null;
     if (deviceAction != null && deviceAction.handled) {
+      localSw.stop();
+      if (mounted) {
+        setState(() {
+          _lastExecutionRoute = ExecutionRouteInfo(
+            isLocalFastPath: true,
+            providerLabel: 'LOCAL',
+            latencyMs: localSw.elapsedMilliseconds.clamp(1, 149),
+          );
+        });
+      }
       _appendFeed(
         _FeedEntry(
           isUser: true,
@@ -2559,7 +3835,8 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
         ),
       );
       await _refreshDeviceStatus();
-      if (deviceAction.speakText != null) {
+      unawaited(deviceService.playSoundCue('action_done'));
+      if (deviceAction.speakText != null && !discreetState.effectiveSilent) {
         await voiceService.speak(deviceAction.speakText!);
       }
       return;
@@ -2677,6 +3954,9 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
         executedTools: actionExec.executedLogs,
         isUrgent: preAnalysis.isUrgent,
       );
+      if (actionExec.executedLogs.isNotEmpty && !postAudit.hallucinatedExecution) {
+        unawaited(deviceService.playSoundCue('action_done'));
+      }
       final displayReply = actionExec.executedLogs.isEmpty
           ? postAudit.text
           : '${postAudit.text}\n\n[Hardware: ${actionExec.executedLogs.join(' • ')}]';
@@ -2688,11 +3968,20 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
           role: ChatRole.assistant,
           content: displayReply,
           createdAt: replyNow,
+          spokenSummary: postAudit.hasCondensedSpeech
+              ? postAudit.spokenSummary
+              : null,
         ),
       );
       if (!mounted) return;
       setState(() {
         activeProviderUsed = reply.provider;
+        _lastExecutionRoute = ExecutionRouteInfo(
+          isLocalFastPath: false,
+          providerLabel: reply.provider,
+          latencyMs: llmMs,
+          didFailover: reply.failedAttempts > 0,
+        );
         sessionTelemetry = sessionTelemetry.recordReply(reply);
         if (attachedVision != null) {
           lastSessionVisionImage = attachedVision;
@@ -2705,11 +3994,34 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
           senderLabel: reply.provider,
           text: displayReply,
           timestamp: _formatTime(replyNow),
+          spokenSummary: postAudit.hasCondensedSpeech
+              ? postAudit.spokenSummary
+              : null,
         ),
       );
       _lastResponsePreview = postAudit.speakText.length > 140
           ? '${postAudit.speakText.substring(0, 140)}...'
           : postAudit.speakText;
+      if (dynamicIslandEnabled) {
+        final hasActionable = actionExec.executedLogs.isNotEmpty ||
+            RegExp(r'https?://|```').hasMatch(displayReply);
+        unawaited(
+          deviceService.updateDynamicIslandMeta(
+            lastReply: displayReply,
+            aiProvider: reply.provider,
+          ),
+        );
+        if (hasActionable) {
+          unawaited(
+            deviceService.updateDynamicIslandState(
+              mode: 'speaking',
+              title: reply.provider,
+              detail: _lastResponsePreview,
+              actionable: true,
+            ),
+          );
+        }
+      }
       unawaited(_syncBackgroundVoiceConfig());
       var ttsMs = 0;
       final isBackground = _lifecycleState != AppLifecycleState.resumed;
@@ -2717,7 +4029,7 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
         if (isBackground && !isAudioOn) {
           unawaited(
             deviceService.notifyBackgroundResponseReady(
-              title: 'U.L.T.R.O.N. (${reply.provider})',
+              title: '${activePersona.displayName} (${reply.provider})',
               body: displayReply,
             ),
           );
@@ -2732,13 +4044,23 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
               ),
             );
           }
-          final ttsSw = Stopwatch()..start();
-          await voiceService.speak(
-            postAudit.speakText,
-            emotionOverride: postAudit.detectedEmotion,
-          );
-          ttsSw.stop();
-          ttsMs = ttsSw.elapsedMilliseconds;
+      final ttsSw = Stopwatch()..start();
+      if (discreetState.effectiveSilent) {
+        // Modo Discreto ativo: suprime 100% do TTS e entrega resposta silenciosa.
+        if (focusModeEnabled && mounted) {
+          setState(() {
+            _focusCardIndex = 0;
+            _shaderShockCounter++;
+          });
+        }
+      } else {
+        await voiceService.speak(
+          postAudit.speakText,
+          emotionOverride: postAudit.detectedEmotion,
+        );
+      }
+      ttsSw.stop();
+      ttsMs = ttsSw.elapsedMilliseconds;
           if (_lifecycleState != AppLifecycleState.resumed) {
             unawaited(deviceService.setBackgroundResponseState(active: false));
           }
@@ -2821,6 +4143,114 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
     }
   }
 
+  bool _isCallGateAction(String actionCode) =>
+      actionCode == 'CALL_PHONE' ||
+      actionCode == 'WHATSAPP_CALL' ||
+      actionCode == 'DIAL';
+
+  String _buildCallSpokenPrompt(ActionSimulation sim) {
+    final rawTarget = sim.targetResource.replaceAll(':video', '').trim();
+    if (sim.actionCode == 'DIAL') {
+      return 'Confirmar abrir discador para $rawTarget?';
+    }
+    if (sim.actionCode == 'WHATSAPP_CALL') {
+      final isVideo = sim.targetResource.contains(':video');
+      return isVideo
+          ? 'Confirmar chamada de vídeo no WhatsApp para $rawTarget?'
+          : 'Confirmar ligação no WhatsApp para $rawTarget?';
+    }
+    return 'Confirmar ligação para $rawTarget?';
+  }
+
+  Future<void> _runCallVoiceConfirmation({
+    required ActionSimulation sim,
+    required bool Function() isDialogOpen,
+    required void Function(bool approved) resolveDialog,
+  }) async {
+    final prompt = _buildCallSpokenPrompt(sim);
+    try {
+      await voiceService
+          .speak(prompt)
+          .timeout(const Duration(seconds: 7), onTimeout: () {});
+    } catch (_) {}
+    if (!isDialogOpen() || voicePipeline.isCapturing) return;
+
+    // Confirmação opcional por voz via microfone nativo + STT não-Google.
+    try {
+      final sttCfg = widget.sttService == null
+          ? await providerStore.resolveSttConfig()
+          : null;
+      if (sttCfg != null && sttCfg.apiKey.trim().isEmpty) return;
+      final hasPerm =
+          await _audioCaptureSource.hasPermission().catchError((_) => false);
+      if (!hasPerm || !isDialogOpen()) return;
+
+      final vad = VadSegmenter.adaptive(
+        sampleRate: 16000,
+        profile: vadProfile,
+        silenceHangover: const Duration(milliseconds: 550),
+      );
+      final pcmCompleter = Completer<Uint8List?>();
+      final fallbackBuffer = BytesBuilder(copy: false);
+      StreamSubscription<Uint8List>? sub;
+      Timer? timeoutTimer;
+
+      void finishCapture([Uint8List? segment]) {
+        if (!pcmCompleter.isCompleted) {
+          pcmCompleter.complete(segment);
+        }
+      }
+
+      sub = _audioCaptureSource.frames.listen((frame) async {
+        if (!isDialogOpen()) {
+          finishCapture(null);
+          return;
+        }
+        fallbackBuffer.add(frame);
+        await for (final seg in vad.processFrame(frame)) {
+          finishCapture(seg);
+          break;
+        }
+      }, onError: (_) => finishCapture(null));
+
+      timeoutTimer = Timer(const Duration(seconds: 5), () {
+        finishCapture(
+          vad.isInSpeech && fallbackBuffer.length > 3200
+              ? fallbackBuffer.takeBytes()
+              : null,
+        );
+      });
+
+      Uint8List? pcm;
+      try {
+        await _audioCaptureSource.start(sampleRate: 16000);
+        if (!isDialogOpen()) {
+          finishCapture(null);
+        }
+        pcm = await pcmCompleter.future;
+      } finally {
+        timeoutTimer.cancel();
+        await sub.cancel();
+        try {
+          await _audioCaptureSource.stop();
+        } catch (_) {}
+      }
+
+      if (pcm == null || pcm.isEmpty || !isDialogOpen()) return;
+      final sttClient = widget.sttService ?? GroqWhisperSttService();
+      final sttRes = await sttClient.transcribe(
+        pcm,
+        sampleRate: 16000,
+        prompt: 'sim, confirmar, pode ligar, não, cancelar',
+      );
+      if (!isDialogOpen() || !sttRes.hasText) return;
+      final decision = VoiceConfirmationParser.parse(sttRes.text!);
+      if (decision != null && isDialogOpen()) {
+        resolveDialog(decision);
+      }
+    } catch (_) {}
+  }
+
   Future<bool> _confirmActionSimulation(ActionSimulation sim) async {
     if (!mounted) return false;
     final ledgerId = signalLedgerService.registerPendingApproval(
@@ -2829,12 +4259,71 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
           ? SignalSourceKind.remoteCommand
           : SignalSourceKind.actionGate,
     );
-    final approved = await _confirmActionGate(
-      title: 'ACTION GATE: ${sim.actionCode}',
-      message:
-          '${sim.description}\n\nImpacto: ${sim.estimatedImpact}\nAlvo: ${sim.targetResource}',
-      confirmText: 'APROVAR',
-    );
+    final isCallAction = _isCallGateAction(sim.actionCode);
+    var dialogOpen = true;
+    BuildContext? dialogCtx;
+    final bool approved;
+    if (!_isForegroundActive && dynamicIslandEnabled) {
+      final confirmId = 'isl_${DateTime.now().microsecondsSinceEpoch}';
+      final completer = Completer<bool>();
+      _pendingIslandConfirmations[confirmId] = completer;
+      unawaited(
+        deviceService.requestDynamicIslandConfirmation(
+          confirmId: confirmId,
+          title: sim.actionCode,
+          detail: '${sim.description} (${sim.targetResource})',
+          critical: sim.riskLevel == RiskLevel.critical,
+          requiresBiometric: sim.riskLevel == RiskLevel.critical,
+        ),
+      );
+      approved = await completer.future.timeout(
+        const Duration(seconds: 25),
+        onTimeout: () {
+          _pendingIslandConfirmations.remove(confirmId);
+          unawaited(deviceService.dismissDynamicIslandConfirmation(confirmId));
+          return false;
+        },
+      );
+    } else {
+      if (isCallAction && isAudioOn && _isForegroundActive) {
+        unawaited(
+          _runCallVoiceConfirmation(
+            sim: sim,
+            isDialogOpen: () => dialogOpen && mounted,
+            resolveDialog: (choice) {
+              final ctx = dialogCtx;
+              if (dialogOpen && ctx != null && ctx.mounted) {
+                dialogOpen = false;
+                Navigator.of(ctx).pop(choice);
+              }
+            },
+          ),
+        );
+      }
+      try {
+        approved = await _confirmActionGate(
+          title: 'ACTION GATE: ${sim.actionCode}',
+          message:
+              '${sim.description}\n\nImpacto: ${sim.estimatedImpact}\nAlvo: ${sim.targetResource}',
+          confirmText: 'APROVAR',
+          onDialogBuilt: (ctx) => dialogCtx = ctx,
+        );
+      } finally {
+        dialogOpen = false;
+        dialogCtx = null;
+        if (isCallAction && isAudioOn) {
+          unawaited(voiceService.stop().catchError((_) {}));
+        }
+      }
+    }
+    if (!approved && dynamicIslandEnabled) {
+      unawaited(
+        deviceService.showDynamicIslandBlocked(
+          title: 'Negado',
+          detail: sim.actionCode,
+        ),
+      );
+    }
     await signalLedgerService.resolveApproval(
       ledgerId,
       approved: approved,
@@ -2945,10 +4434,13 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
     required String title,
     required String message,
     required String confirmText,
+    void Function(BuildContext ctx)? onDialogBuilt,
   }) async {
     final result = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) {
+        onDialogBuilt?.call(ctx);
+        return AlertDialog(
         backgroundColor: const Color(0xFF18181D),
         title: Text(
           title,
@@ -2976,7 +4468,8 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
             child: Text(confirmText),
           ),
         ],
-      ),
+      );
+      },
     );
     return result ?? false;
   }
@@ -2987,6 +4480,7 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
       voiceService: voiceService,
       audioInputService: _audioInputService,
       captureSource: _audioCaptureSource,
+      unlockedProfiles: _unlocksState.unlockedWakeProfiles,
       onChanged: () {
         UltronTheme.setPersona(activePersona);
         if (mounted) {
@@ -3059,12 +4553,12 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
         );
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+          SnackBar(
             content: Text(
-              'Palavra de ativação "Ultron" ativa (1º e 2º plano).',
-              style: TextStyle(fontSize: 11),
+              'Palavra de ativação "${voiceService.wakeWordProfile.label}" ativa (1º e 2º plano).',
+              style: const TextStyle(fontSize: 11),
             ),
-            duration: Duration(seconds: 2),
+            duration: const Duration(seconds: 2),
           ),
         );
       }
@@ -3155,11 +4649,25 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
               pairingService: desktopPairing,
               actionsService: androidActions,
               deviceService: deviceService,
-              onPairingChanged: () => desktopCommandListener.wakeUp(),
+              onPairingChanged: () {
+                desktopCommandListener.wakeUp();
+                unawaited(
+                  _verifyDesktopConnectionOnEntry(
+                    showToastIfDisconnected: false,
+                    forceCheck: true,
+                  ),
+                );
+              },
             ),
           ),
         );
         desktopCommandListener.wakeUp();
+        unawaited(
+          _verifyDesktopConnectionOnEntry(
+            showToastIfDisconnected: false,
+            forceCheck: true,
+          ),
+        );
         break;
       case UltronCommand.settings:
         await _openSettings();
@@ -3492,7 +5000,7 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
             detail: 'Histórico local expurgado via /clear',
           );
           if (!mounted) return;
-          setState(() => feed = _defaultFeed);
+          setState(() => feed = _buildDefaultFeed(activePersona));
           _appendFeed(_FeedEntry(
             isUser: false,
             senderLabel: 'Memória Local',
@@ -3864,6 +5372,9 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
           text: undoRes.message,
           timestamp: timeStr,
         ));
+        if (undoRes.undone) {
+          unawaited(deviceService.playSoundCue('action_done'));
+        }
         if (_isForegroundActive) {
           await voiceService.speak(
             undoRes.undone
@@ -3976,6 +5487,9 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
         String flowPhrase;
         if (argTrim.isEmpty || argLower == 'listar' || argLower == 'list') {
           flowPhrase = 'listar fluxos';
+        } else if (WorkflowSchedulerService.parseNaturalScheduledAction(argTrim) !=
+            null) {
+          flowPhrase = argTrim;
         } else if (argLower.startsWith('criar ')) {
           flowPhrase = 'criar fluxo ${argTrim.substring(6).trim()}';
         } else if (argLower.startsWith('rodar ') ||
@@ -4117,6 +5631,9 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
           text: elRes.message,
           timestamp: timeStr,
         ));
+        if (argument.trim().isNotEmpty) {
+          unawaited(deviceService.playSoundCue('action_done'));
+        }
         if (elRes.speakText != null && _isForegroundActive) {
           await voiceService.speak(elRes.speakText!);
         }
@@ -4156,10 +5673,23 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
           final running = (cfg['enabled'] as bool?) ??
               await deviceService.isDynamicIslandRunning();
           final zone = (cfg['zoneLabel'] as String?) ?? 'Topo (Câmera)';
+          final hideOnVideo = (cfg['hideOnVideo'] as bool?) ?? true;
           if (mounted) setState(() => dynamicIslandEnabled = running);
           msg = running
-              ? 'Ilha Dinâmica ativa em: $zone. Use `/ilha configurar` para reposicionar.'
+              ? 'Ilha Dinâmica ativa em: $zone. Ocultar em vídeos/tela cheia: ${hideOnVideo ? "Ativado" : "Desativado"}. Use `/ilha configurar` ou `/ilha video off|on`.'
               : 'Ilha Dinâmica está desativada. Use `/ilha on` ou `/ilha configurar`.';
+        } else if (argLower == 'video off' ||
+            argLower == 'video_off' ||
+            argLower == 'mostrar_em_videos') {
+          await deviceService.setDynamicIslandHideOnVideo(false);
+          msg =
+              'Ilha Dinâmica configurada para permanecer visível mesmo durante vídeos/tela cheia.';
+        } else if (argLower == 'video on' ||
+            argLower == 'video_on' ||
+            argLower == 'ocultar_em_videos') {
+          await deviceService.setDynamicIslandHideOnVideo(true);
+          msg =
+              'Proteção de vídeos ativada: a Ilha Dinâmica será ocultada automaticamente em vídeos, YouTube, Reels/TikTok, tela cheia e modo paisagem.';
         } else if (argLower == 'off' ||
             argLower == 'desligar' ||
             argLower == 'desativar') {
@@ -4185,6 +5715,9 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
           timestamp: timeStr,
         ));
         break;
+      case UltronCommand.plugins:
+        _selectSection(UltronSection.plugins, closeDrawer: false);
+        break;
       case UltronCommand.dj:
         final djRes = await deviceService.executeDjCommand(
           argument,
@@ -4200,6 +5733,54 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
         ));
         if (djRes.speakText != null && _isForegroundActive) {
           await voiceService.speak(djRes.speakText!);
+        }
+        break;
+      case UltronCommand.call:
+        final callArg = argument.trim();
+        if (callArg.isEmpty || callArg.toLowerCase() == 'whatsapp') {
+          const promptMsg =
+              '📞 Informe o contato ou número para ligar. Ex.: `/ligar Maria`, `/ligar 11999998888`, `/ligar_whatsapp João` ou `/ligar Ana pelo whatsapp em vídeo`.';
+          _appendFeed(_FeedEntry(
+            isUser: false,
+            senderLabel: 'Telefone & WhatsApp',
+            text: promptMsg,
+            timestamp: timeStr,
+          ));
+          if (isAudioOn && _isForegroundActive) {
+            await voiceService.speak('Informe o contato ou número para ligar.');
+          }
+          break;
+        }
+        final naturalCallText = callArg.toLowerCase().startsWith('whatsapp ')
+            ? 'ligar pelo whatsapp para ${callArg.substring(9).trim()}'
+            : 'ligar para $callArg';
+        final callRes = await deviceService.tryExecuteNaturalCommand(
+          naturalCallText,
+          confirmAction: _confirmActionSimulation,
+        );
+        final replyText = callRes?.message ??
+            '⚠️ Não consegui interpretar o alvo da ligação "$callArg".';
+        _appendFeed(_FeedEntry(
+          isUser: false,
+          senderLabel: 'Telefone & WhatsApp',
+          text: replyText,
+          timestamp: timeStr,
+        ));
+        unawaited(
+          ConversationHistory.instance.save(
+            ChatMessage(
+              id: null,
+              conversationId: activeTacticalMode.conversationId,
+              role: ChatRole.assistant,
+              content: replyText,
+              createdAt: now,
+            ),
+          ),
+        );
+        if (callRes?.speakText != null &&
+            isAudioOn &&
+            _isForegroundActive) {
+          await voiceService.speak(callRes!.speakText!);
         }
         break;
     }
@@ -4231,7 +5812,7 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
                 (m) => _FeedEntry(
                   isUser: m.role == ChatRole.user,
                   senderLabel:
-                      m.role == ChatRole.user ? 'OPERADOR' : 'U.L.T.R.O.N.',
+                      m.role == ChatRole.user ? 'OPERADOR' : activePersona.displayName,
                   text: m.content,
                   timestamp: _formatTime(m.createdAt.toLocal()),
                 ),
@@ -4729,6 +6310,18 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
             ),
             if (activeSection == UltronSection.home) ...[
               IconButton(
+                key: const Key('focus_mode_toggle_btn'),
+                tooltip: 'Ativar Modo Foco (Minimalista + Shader)',
+                onPressed: () => unawaited(_setFocusMode(true)),
+                constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                padding: EdgeInsets.zero,
+                icon: Icon(
+                  Icons.auto_awesome_outlined,
+                  size: 19,
+                  color: _accent,
+                ),
+              ),
+              IconButton(
                 key: const Key('signal_ledger_top_button'),
                 tooltip: 'Quadro Sinal vs. Ruído',
                 onPressed: _openSignalLedgerSheet,
@@ -4897,7 +6490,7 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
         ),
       UltronSection.files => FilesSection(
           onRunSlashCommand: _executeSlashFromSection,
-          pcLanConfigured: pcLanConfigured || desktopCommandListener.isRunning,
+          pcLanConfigured: desktopConnectionStatus.isOnline,
         ),
       UltronSection.automation => AutomationSection(
           triageConfig: triageConfig,
@@ -4908,10 +6501,66 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
           onRunSlashCommand: _executeSlashFromSection,
           signalLedger: signalLedgerService,
           onOpenSignalLedger: _openSignalLedgerSheet,
+          workflowsRefreshNonce: _workflowsRefreshNonce,
+          onLoadWorkflows: deviceService.listWorkflows,
+          onCreateWorkflow: ({
+            required String name,
+            required String stepsPayload,
+            required String scheduleSpec,
+          }) async {
+            await deviceService.createWorkflow(
+              name: name,
+              stepsPayload: stepsPayload,
+              scheduleSpec: scheduleSpec,
+            );
+            if (mounted) {
+              setState(() => _workflowsRefreshNonce++);
+            }
+          },
+          onToggleWorkflowEnabled: (flowId, enabled) async {
+            await deviceService.setWorkflowEnabled('$flowId', enabled);
+            if (mounted) {
+              setState(() => _workflowsRefreshNonce++);
+            }
+          },
+          onDeleteWorkflow: (flowId) async {
+            await deviceService.deleteWorkflow('$flowId');
+            if (mounted) {
+              setState(() => _workflowsRefreshNonce++);
+            }
+          },
+          onRunWorkflowNow: (flowId) async {
+            final res = await deviceService.runWorkflow(
+              '$flowId',
+              confirmAction: _confirmActionSimulation,
+              isBackgroundTrigger: false,
+            );
+            signalLedgerService.recordWorkflowResult(res);
+            if (!mounted) return;
+            setState(() => _workflowsRefreshNonce++);
+            _appendFeed(_FeedEntry(
+              isUser: false,
+              senderLabel: 'Workflow Scheduler',
+              text: res.message,
+              timestamp: _formatTime(DateTime.now()),
+            ));
+          },
+          onCheckExactAlarms: deviceService.canScheduleExactAlarms,
+          onOpenExactAlarmSettings: () =>
+              unawaited(deviceService.openExactAlarmSettings()),
+          onCheckAccessibility: deviceService.isAccessibilityAutomationEnabled,
+          onOpenAccessibilitySettings: () =>
+              unawaited(deviceService.openAccessibilitySettings()),
         ),
       UltronSection.desktop => DesktopSection(
           pcLanConfigured: pcLanConfigured,
           listenerRunning: desktopCommandListener.isRunning,
+          connectionStatus: desktopConnectionStatus,
+          checkingConnection: _checkingDesktopOnEntry,
+          onVerifyConnection: () => _verifyDesktopConnectionOnEntry(
+            showToastIfDisconnected: true,
+            forceCheck: true,
+          ),
           onOpenPairingScreen: () => _runCommand(UltronCommand.desktop),
           onRunSlashCommand: _executeSlashFromSection,
           signalLedger: signalLedgerService,
@@ -4923,6 +6572,11 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
           onSyncMobileSkillsToPc: _syncMobileSkillsToPcFromUi,
           onExecuteMobileSkill: _executeSkillCard,
         ),
+      UltronSection.plugins => PluginsSection(
+          dynamicIslandEnabled: dynamicIslandEnabled,
+          onToggleDynamicIsland: () => unawaited(_toggleDynamicIsland()),
+          onConfigureDynamicIsland: () => unawaited(_configureDynamicIsland()),
+        ),
       UltronSection.security => Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14),
           child: _buildSecurityPanel(),
@@ -4931,9 +6585,26 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
           isAudioOn: isAudioOn,
           nightFocusMode: nightFocusMode,
           dynamicIslandEnabled: dynamicIslandEnabled,
+          focusModeEnabled: focusModeEnabled,
+          onToggleFocusMode: () => unawaited(_setFocusMode(!focusModeEnabled)),
+          onOpenGestureConfig: _openGestureConfigSheet,
+          quietHoursEnabled: discreetState.quietHoursEnabled,
+          quietStartHour: discreetState.quietStartHour,
+          quietEndHour: discreetState.quietEndHour,
+          onToggleQuietHours: () => unawaited(_toggleQuietHours()),
+          onCycleQuietHours: () => unawaited(_cycleQuietHoursPreset()),
           selectedMicLabel: selectedMicLabel,
           selectedVoiceProfile: selectedVoiceProfile,
           activePersona: activePersona,
+          unlockedPersonas: _unlocksState.unlockedWakeProfiles
+              .map(AssistantPersona.forWakeProfile)
+              .toList(growable: false),
+          onReplaySynthesis: _unlocksState.canReplaySynthesis
+              ? () => unawaited(_runVisionFusionSequence())
+              : null,
+          onResetSynthesis: _unlocksState.hasProfileSwitcher
+              ? () => unawaited(_confirmAndResetSynthesis())
+              : null,
           speechStyle: selectedSpeechStyle,
           vadProfile: vadProfile,
           vadHangoverMs: vadHangoverMs,
@@ -4961,25 +6632,207 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
     };
   }
 
+  Widget _buildFocusModeBody({required bool isWide}) {
+    final pendingBytes = tryDecodeAttachmentPreview(pendingVisionImage?.base64);
+    final pendingLabel = pendingVisionImage == null
+        ? null
+        : '${pendingVisionImage!.width}x${pendingVisionImage!.height} · ${pendingVisionImage!.sizeKbLabel}';
+    return FocusModeWorkspace(
+      activePersona: activePersona,
+      unlockedPersonas: _unlocksState.unlockedWakeProfiles
+          .map(AssistantPersona.forWakeProfile)
+          .toList(growable: false),
+      onSmartIslandSwipe: (dx, dy) {
+        final res = _synthesisService.registerSmartIslandSwipe(dx: dx, dy: dy);
+        if (mounted) setState(() {});
+        return res;
+      },
+      isReadyForSecretHold: _synthesisService.isReadyForFinalSecretHold,
+      onSmartIslandHoldComplete: () =>
+          unawaited(_handleSmartIslandHoldComplete()),
+      onReplaySynthesis: _unlocksState.canReplaySynthesis
+          ? () => unawaited(_runVisionFusionSequence())
+          : null,
+      coreShaderProgram: widget.shaderProgram,
+      fluidGridProgram: widget.fluidGridProgram,
+      audioLevel: listeningVoice
+          ? speechRms.clamp(0.0, 1.0)
+          : (sending ? 0.35 : 0.0),
+      sending: sending,
+      listeningVoice: listeningVoice || voicePipeline.isPushToTalkActive,
+      isSpeaking: voiceService.isSpeaking,
+      discreetState: discreetState,
+      gestureConfig: _gestureConfig,
+      directionalGestureConfig: _directionalGestureConfig,
+      onOpenVault: () => unawaited(_launchVaultPlugin()),
+      executionRoute: _lastExecutionRoute,
+      shockTrigger: _shaderShockCounter,
+      activeCardIndex: _focusCardIndex,
+      responses: feed
+          .map(
+            (e) => FocusResponseEntry(
+              senderLabel: e.senderLabel,
+              visualContent: e.text,
+              timestamp: e.timestamp,
+              spokenSummary: e.spokenSummary,
+              isUser: e.isUser,
+            ),
+          )
+          .toList(growable: false),
+      commandController: commandController,
+      commandFocusNode: _focusCommandFocusNode,
+      pendingImageBytes: pendingBytes,
+      pendingImageLabel: pendingLabel,
+      onClearPendingImage: () => setState(() => pendingVisionImage = null),
+      onPickImage: () => unawaited(_captureVisionImage('gallery')),
+      onSubmitCommand: () {
+        if (!sending) unawaited(saveCommand());
+      },
+      onToggleMic: () {
+        if (!sending) unawaited(_startVoiceInput());
+      },
+      onOpenDrawer:
+          isWide ? null : () => _scaffoldKey.currentState?.openDrawer(),
+      onExitFocusMode: () => unawaited(_setFocusMode(false)),
+      onOpenCard: (index) {
+        final wasClosed = _focusCardIndex == null;
+        setState(() => _focusCardIndex = index);
+        if (wasClosed) {
+          unawaited(
+            VaultLauncherBridge.playSfx(
+              event: 'cardOpen',
+              activePersona: activePersona,
+            ),
+          );
+        }
+        if (index == 1 && deviceStatus == null) {
+          unawaited(_refreshPhoneTelemetryForFocus());
+        } else if (index == 2 && _knowledgeGraph.isEmpty) {
+          unawaited(_refreshKnowledgeGraph());
+        } else if (index == 3) {
+          unawaited(_refreshShizukuStatus());
+        } else if (index == 4 && _focusUpcomingEvents.isEmpty) {
+          unawaited(_refreshFocusCalendar());
+        }
+      },
+      onDismissCard: () {
+        if (_focusCardIndex != null) {
+          unawaited(
+            VaultLauncherBridge.playSfx(
+              event: 'cardDismiss',
+              activePersona: activePersona,
+            ),
+          );
+        }
+        setState(() => _focusCardIndex = null);
+      },
+      onSelectPersona: (p) => unawaited(_selectPersonaProfile(p.wakeProfile)),
+      onOpenGestureConfig: () => unawaited(_openGestureConfigSheet()),
+      onToggleDiscreetMode: () => unawaited(_cycleDiscreetMode()),
+      onStopSpeaking: () => unawaited(voiceService.stop()),
+      deviceStatus: deviceStatus,
+      desktopStatus: desktopConnectionStatus,
+      pcLanConfigured: pcLanConfigured,
+      pcTelemetrySummary: _pcTelemetrySummary,
+      loadingPhoneTelemetry: _loadingPhoneTelemetry,
+      loadingPcTelemetry: _loadingPcTelemetry,
+      onRefreshPhoneTelemetry: () => unawaited(_refreshPhoneTelemetryForFocus()),
+      onRefreshPcTelemetry: () => unawaited(_refreshPcTelemetryForFocus()),
+      onOpenDesktopPairing: () => unawaited(_runCommand(UltronCommand.desktop)),
+      knowledgeGraph: _knowledgeGraph,
+      loadingGraph: _loadingGraph,
+      focusedNodeQuery: _focusedNodeQuery,
+      onRefreshGraph: () => unawaited(_refreshKnowledgeGraph()),
+      onOpenVaultSettings: () => unawaited(_runCommand(UltronCommand.memory)),
+      shizukuAvailability: _shizukuAvailability,
+      onRefreshShizuku: () => unawaited(_refreshShizukuStatus()),
+      onRequestShizukuPermission: () =>
+          unawaited(_shizukuService.requestPermission()),
+      onShizukuToggleWifi: (en) => unawaited(
+        _executeShizukuVoiceCommand(
+          ShizukuVoiceCommand(kind: 'wifi', enabled: en),
+        ),
+      ),
+      onShizukuToggleBluetooth: (en) => unawaited(
+        _executeShizukuVoiceCommand(
+          ShizukuVoiceCommand(kind: 'bluetooth', enabled: en),
+        ),
+      ),
+      onShizukuToggleRotationLock: (locked) => unawaited(
+        _executeShizukuVoiceCommand(
+          ShizukuVoiceCommand(kind: 'rotation_lock', enabled: locked),
+        ),
+      ),
+      onShizukuMuteApp: (pkg, muted) => unawaited(
+        _executeShizukuVoiceCommand(
+          ShizukuVoiceCommand(
+            kind: 'mute_notifications',
+            packageOrApp: pkg,
+            enabled: muted,
+          ),
+        ),
+      ),
+      onShizukuForceStop: (pkg) => unawaited(
+        _executeShizukuVoiceCommand(
+          ShizukuVoiceCommand(kind: 'force_stop', packageOrApp: pkg),
+        ),
+      ),
+      upcomingEvents: _focusUpcomingEvents,
+      onMediaAction: (act) => unawaited(deviceService.controlMedia(act)),
+      onAdjustVolume: (dir) => unawaited(deviceService.adjustVolume(dir)),
+      onSaveQuickNote: (note) => unawaited(_saveQuickObsidianNote(note)),
+      onRefreshCalendar: () => unawaited(_refreshFocusCalendar()),
+      onNavigateMaps: (dest) => unawaited(_navigateFocusMaps(dest)),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (widget.gate.isDuressMode) {
       return _buildCamouflageScreen();
     }
     final isWide = MediaQuery.sizeOf(context).width >= 840;
+    final renderFocus =
+        focusModeEnabled && activeSection == UltronSection.home && !showHelp;
 
-    final mainColumn = SafeArea(
-      child: Column(
-        children: [
-          _buildTopBar(isWide: isWide),
-          Expanded(child: _buildActiveSectionBody()),
-        ],
-      ),
-    );
+    final mainBody = renderFocus
+        ? _buildFocusModeBody(isWide: isWide)
+        : SafeArea(
+            child: Column(
+              children: [
+                _buildTopBar(isWide: isWide),
+                if (widget.gate.isAuthenticated &&
+                    !_pcDisconnectedBannerDismissed &&
+                    desktopConnectionStatus.state !=
+                        DesktopConnectionState.online &&
+                    activeSection != UltronSection.desktop)
+                  _buildPcDisconnectedBanner(),
+                Expanded(child: _buildActiveSectionBody()),
+              ],
+            ),
+          );
+
+    final rootBody = isWide
+        ? Row(
+            children: [
+              SizedBox(
+                width: 260,
+                child: _buildNavigationContent(isDrawer: false),
+              ),
+              const VerticalDivider(
+                width: 1,
+                thickness: 1,
+                color: UltronColors.borderSubtle,
+              ),
+              Expanded(child: mainBody),
+            ],
+          )
+        : mainBody;
 
     return Scaffold(
       key: _scaffoldKey,
       backgroundColor: UltronColors.bg,
+      resizeToAvoidBottomInset: !renderFocus,
       drawer: isWide
           ? null
           : Drawer(
@@ -4990,22 +6843,31 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
               ),
               child: _buildNavigationContent(isDrawer: true),
             ),
-      body: isWide
-          ? Row(
-              children: [
-                SizedBox(
-                  width: 260,
-                  child: _buildNavigationContent(isDrawer: false),
-                ),
-                const VerticalDivider(
-                  width: 1,
-                  thickness: 1,
-                  color: UltronColors.borderSubtle,
-                ),
-                Expanded(child: mainColumn),
-              ],
-            )
-          : mainColumn,
+      body: Stack(
+        children: [
+          Positioned.fill(child: rootBody),
+          if (_showCobaltGlitch)
+            Positioned.fill(
+              child: CobaltGlitchOverlay(
+                onFinished: () {
+                  if (mounted) setState(() => _showCobaltGlitch = false);
+                },
+              ),
+            ),
+          if (_showJarvisReboot)
+            Positioned.fill(
+              child: JarvisRebootOverlay(
+                onComplete: () => unawaited(_completeJarvisUnlock()),
+              ),
+            ),
+          if (_showVisionFusionFallback)
+            Positioned.fill(
+              child: VisionFusionOverlay(
+                onComplete: () => unawaited(_finalizeVisionAwakening()),
+              ),
+            ),
+        ],
+      ),
     );
   }
 
@@ -5071,6 +6933,19 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
                               ecoVadSentinelRunning)
                           ? UltronColors.positive
                           : UltronColors.textSecondary,
+                    ),
+                    _telemetryDot(),
+                    GestureDetector(
+                      key: const Key('cockpit_discreet_chip'),
+                      onTap: _cycleDiscreetMode,
+                      onLongPress: _showDiscreetModeSheet,
+                      child: _telemetryDatum(
+                        label: 'Discreto',
+                        value: discreetState.statusChipLabel,
+                        valueColor: discreetState.effectiveSilent
+                            ? UltronColors.warning
+                            : UltronColors.textSecondary,
+                      ),
                     ),
                     const SizedBox(width: 6),
                     const Icon(
@@ -5245,7 +7120,7 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
                                         ? 'Processando resposta...'
                                         : pendingVisionImage != null
                                             ? 'Pergunte sobre a imagem anexada...'
-                                            : 'Pergunte ou digite um /comando...',
+                                            : activePersona.inputPlaceholder,
                             hintStyle: TextStyle(
                               color: (listeningVoice ||
                                       voicePipeline.isPushToTalkActive)
@@ -5541,7 +7416,7 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
                       visualDensity: VisualDensity.compact,
                       onPressed: () {
                         HapticFeedback.selectionClick();
-                        setState(() => feed = _defaultFeed);
+                        setState(() => feed = _buildDefaultFeed(activePersona));
                       },
                       icon: const Icon(
                         Icons.refresh_rounded,
@@ -5668,6 +7543,57 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
                             height: 1.45,
                           ),
                         ),
+                        if (!msg.isUser &&
+                            msg.spokenSummary != null &&
+                            msg.spokenSummary!.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: InkWell(
+                              key: ValueKey('read_all_btn_$index'),
+                              borderRadius: BorderRadius.circular(8),
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                if (voiceService.isSpeaking) {
+                                  unawaited(voiceService.stop());
+                                } else {
+                                  unawaited(
+                                    voiceService.speak(
+                                      msg.text,
+                                      maxSpokenChars: 2800,
+                                      bypassDiscreetMode: true,
+                                    ),
+                                  );
+                                }
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 3,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.volume_up_outlined,
+                                      size: 14,
+                                      color: _accent,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      'Ler tudo',
+                                      style: TextStyle(
+                                        color: _accent,
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -7301,9 +9227,9 @@ class _CoreScreenState extends State<CoreScreen> with WidgetsBindingObserver {
                       ),
                       const SizedBox(height: 8),
                       if (recentMessages.isEmpty)
-                        const Text(
-                          '📭 Nenhuma mensagem capturada ainda. Quando chegar WhatsApp, Telegram, Instagram ou SMS, o U.L.T.R.O.N. exibirá aqui para leitura ou resposta em 2º plano.',
-                          style: TextStyle(
+                        Text(
+                          '📭 Nenhuma mensagem capturada ainda. Quando chegar WhatsApp, Telegram, Instagram ou SMS, o ${activePersona.displayName} exibirá aqui para leitura ou resposta em 2º plano.',
+                          style: const TextStyle(
                             color: Color(0xFF9A9AA3),
                             fontSize: 9.5,
                           ),

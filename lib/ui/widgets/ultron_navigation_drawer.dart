@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../models/assistant_persona.dart';
 import '../models/ultron_section.dart';
 import '../theme/ultron_theme.dart';
 
@@ -50,16 +51,19 @@ class UltronNavigationContent extends StatelessWidget {
                       children: [
                         Row(
                           children: [
-                            const Flexible(
-                              child: Text(
-                                'U.L.T.R.O.N.',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: UltronColors.textPrimary,
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: 1.0,
+                            Flexible(
+                              child: ValueListenableBuilder<AssistantPersona>(
+                                valueListenable: UltronTheme.personaNotifier,
+                                builder: (_, persona, __) => Text(
+                                  persona.displayName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: UltronColors.textPrimary,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 1.0,
+                                  ),
                                 ),
                               ),
                             ),

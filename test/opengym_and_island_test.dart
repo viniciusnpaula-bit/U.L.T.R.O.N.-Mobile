@@ -350,15 +350,27 @@ ET
           case 'isDynamicIslandRunning':
             return true;
           case 'updateDynamicIslandState':
+          case 'updateDynamicIslandRms':
+          case 'updateDynamicIslandTranscript':
+          case 'updateDynamicIslandMeta':
+          case 'showDynamicIslandTool':
+          case 'showDynamicIslandDone':
+          case 'showDynamicIslandBlocked':
+          case 'requestDynamicIslandConfirmation':
+          case 'dismissDynamicIslandConfirmation':
           case 'setDynamicIslandAccent':
           case 'openDynamicIslandConfigurator':
             return true;
           case 'getDynamicIslandConfig':
           case 'resetDynamicIslandConfig':
+          case 'setDynamicIslandHideOnVideo':
             return <String, Object>{
               'enabled': true,
               'customPosition': false,
               'orientation': 'auto',
+              'hideOnVideo': call.arguments is Map
+                  ? (call.arguments['enabled'] ?? true)
+                  : true,
               'zoneLabel': 'Topo (Câmera)',
             };
           default:
@@ -403,12 +415,28 @@ ET
       expect(cfg['zoneLabel'], 'Topo (Câmera)');
       final reset = await device.resetDynamicIslandConfig();
       expect(reset['orientation'], 'auto');
+      final hideUpdated = await device.setDynamicIslandHideOnVideo(false);
+      expect(hideUpdated, isA<Map<String, dynamic>>());
       await device.setDynamicIslandAccent(0xFFF10D28);
       await device.updateDynamicIslandState(
         mode: 'listening',
         title: 'Ouvindo...',
         detail: 'Microfone nativo',
       );
+      await device.updateDynamicIslandRms(0.75);
+      await device.showDynamicIslandTool(
+        kind: 'pc',
+        title: 'Enviando comando para o PC...',
+        detail: 'PING',
+      );
+      await device.requestDynamicIslandConfirmation(
+        confirmId: 'c-1',
+        title: 'CALL_PHONE',
+        detail: 'Ligar para João',
+        critical: true,
+        requiresBiometric: true,
+      );
+      await device.showDynamicIslandDone(title: 'Concluído');
 
       expect(
         recordedCalls.map((c) => c.method),
@@ -418,8 +446,13 @@ ET
           'openDynamicIslandConfigurator',
           'getDynamicIslandConfig',
           'resetDynamicIslandConfig',
+          'setDynamicIslandHideOnVideo',
           'setDynamicIslandAccent',
           'updateDynamicIslandState',
+          'updateDynamicIslandRms',
+          'showDynamicIslandTool',
+          'requestDynamicIslandConfirmation',
+          'showDynamicIslandDone',
         ]),
       );
 
@@ -428,6 +461,41 @@ ET
       );
       expect(updateCall.arguments['mode'], 'listening');
       expect(updateCall.arguments['title'], 'Ouvindo...');
+    });
+
+    test(
+        'DeviceControlService dispatches cancel_listen and sentinel pause quick actions',
+        () async {
+      final device = DeviceControlService();
+      final received = <String>[];
+      device.setNativeEventHandlers(
+        onIslandQuickAction: (action) => received.add(action),
+      );
+
+      for (final action in const [
+        'cancel_listen',
+        'pause_sentinel',
+        'resume_sentinel',
+      ]) {
+        final encoded = const StandardMethodCodec().encodeMethodCall(
+          MethodCall('onIslandQuickAction', action),
+        );
+        await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .handlePlatformMessage(
+          'com.viniciusnpaula.ultron_mobile/device',
+          encoded,
+          (_) {},
+        );
+      }
+
+      expect(
+        received,
+        orderedEquals(const [
+          'cancel_listen',
+          'pause_sentinel',
+          'resume_sentinel',
+        ]),
+      );
     });
   });
 }

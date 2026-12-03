@@ -83,6 +83,10 @@ void main() {
         UltronCommand.websearch);
     expect(SlashCommandParser.parse('/fluxo listar')?.command,
         UltronCommand.flow);
+    expect(SlashCommandParser.parse('/agendar às 14 horas desligue o bluetooth')?.command,
+        UltronCommand.flow);
+    expect(SlashCommandParser.parse('/agendamentos')?.command,
+        UltronCommand.flow);
     expect(SlashCommandParser.parse('/spotify estado')?.command,
         UltronCommand.spotify);
     expect(SlashCommandParser.parse('/spotify_tocar Starboy')?.argument,
@@ -104,6 +108,23 @@ void main() {
         'engenharia');
     expect(SlashCommandParser.parse('/agente dev')?.command,
         UltronCommand.mode);
+    expect(SlashCommandParser.parse('/ligar Maria')?.command,
+        UltronCommand.call);
+    expect(SlashCommandParser.parse('/ligar Maria')?.argument, 'Maria');
+    expect(SlashCommandParser.parse('/call 11999998888')?.command,
+        UltronCommand.call);
+    expect(SlashCommandParser.parse('/telefonar João')?.command,
+        UltronCommand.call);
+    expect(SlashCommandParser.parse('/ligar_whatsapp Ana')?.argument,
+        'whatsapp Ana');
+    expect(SlashCommandParser.parse('/chamar Carlos')?.command,
+        UltronCommand.call);
+    expect(SlashCommandParser.parse('/plugins')?.command,
+        UltronCommand.plugins);
+    expect(SlashCommandParser.parse('/plugin')?.command,
+        UltronCommand.plugins);
+    expect(SlashCommandParser.parse('/extensoes')?.command,
+        UltronCommand.plugins);
   });
 
   test('preserves command arguments separated by whitespace', () {
@@ -133,5 +154,7 @@ void main() {
     expect(catalog.any((c) => c['command']!.contains('/device')), isTrue);
     expect(catalog.any((c) => c['command']!.contains('/lanterna')), isTrue);
     expect(catalog.any((c) => c['command']!.contains('/models')), isTrue);
+    expect(catalog.any((c) => c['command']!.contains('/ligar')), isTrue);
+    expect(catalog.any((c) => c['command']!.contains('/plugins')), isTrue);
   });
 }

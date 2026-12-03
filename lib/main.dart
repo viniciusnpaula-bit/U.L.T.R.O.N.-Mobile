@@ -90,6 +90,7 @@ class _UltronAppState extends State<UltronApp> {
                 captureSource: widget.audioCapture,
                 sttService: widget.sttService,
                 shaderProgram: _coordinator.shaderProgram,
+                fluidGridProgram: _coordinator.fluidGridProgram,
                 announceOnline: true,
               );
             },

@@ -47,20 +47,6 @@ export const PERSONA_CORES = Object.freeze({
       'Identidade ativa: VISÃO. Tom calmo, empático, lógico e equilibrado.',
     geometry: 'mind_stone_crystal_helices',
   }),
-  edith: Object.freeze({
-    id: 'edith',
-    displayName: 'E.D.I.T.H.',
-    tagline: 'Ágil, técnica e focada em execução',
-    themeName: 'Verde-Água',
-    accentColor: '#14B8A6',
-    accentDark: '#082825',
-    accentBorder: '#11524B',
-    highlightColor: '#7AFFEA',
-    defaultStyle: 'tecnico',
-    promptDirective:
-      'Identidade ativa: E.D.I.T.H. Tom ágil, claro, orientado a diagnóstico rápido e execução prática.',
-    geometry: 'stella_octangula_tactical_drones',
-  }),
 });
 
 export function normalizePersonaId(raw) {
@@ -70,7 +56,7 @@ export function normalizePersonaId(raw) {
     .replace(/ã/g, 'a')
     .replace(/\./g, '');
   if (clean === 'vision' || clean === 'visao') return 'visao';
-  if (clean === 'jarvis' || clean === 'edith' || clean === 'ultron') return clean;
+  if (clean === 'jarvis' || clean === 'ultron') return clean;
   return 'ultron';
 }
 
@@ -283,51 +269,6 @@ function buildMindStoneCrystalMesh() {
   };
 }
 
-function buildTetrahedronMesh(inverted) {
-  const sign = inverted ? -1.0 : 1.0;
-  const raw = inverted
-    ? [
-        normalizeVec3(-1 * sign, 1, 1),
-        normalizeVec3(-1 * sign, -1, -1),
-        normalizeVec3(1 * sign, 1, -1),
-        normalizeVec3(1 * sign, -1, 1),
-      ]
-    : [
-        normalizeVec3(1, 1, 1),
-        normalizeVec3(1, -1, -1),
-        normalizeVec3(-1, 1, -1),
-        normalizeVec3(-1, -1, 1),
-      ];
-  const vertices = inverted ? raw.map(([x, y, z]) => [z, -y, -x]) : raw;
-  return {
-    vertices,
-    edges: [
-      [0, 1],
-      [0, 2],
-      [0, 3],
-      [1, 2],
-      [1, 3],
-      [2, 3],
-    ],
-  };
-}
-
-function buildHexPrismMesh() {
-  const vertices = [];
-  const edges = [];
-  for (let i = 0; i < 6; i++) {
-    const a = (i / 6.0) * Math.PI * 2.0;
-    const x = Math.cos(a) * 0.92;
-    const z = Math.sin(a) * 0.92;
-    vertices.push([x, 0.56, z], [x, -0.56, z]);
-  }
-  for (let i = 0; i < 6; i++) {
-    const next = (i + 1) % 6;
-    edges.push([i * 2, next * 2], [i * 2 + 1, next * 2 + 1], [i * 2, i * 2 + 1]);
-  }
-  return { vertices, edges };
-}
-
 const outerIcoMesh = buildIcosahedronMesh(0);
 const innerGeodesicMesh = buildIcosahedronMesh(1);
 const jarvisDodecaMesh = buildDodecahedronMesh();
@@ -343,9 +284,6 @@ const visaoCrystalFaces = [
   [1, 5, 3],
   [1, 2, 5],
 ];
-const edithTetraAMesh = buildTetrahedronMesh(false);
-const edithTetraBMesh = buildTetrahedronMesh(true);
-const edithHexCageMesh = buildHexPrismMesh();
 
 function projectMesh(mesh, { radius, rotX, rotY, rotZ }) {
   const cx = Math.cos(rotX);
@@ -873,157 +811,6 @@ function paintVisaoCore(ctx, width, height, time, energy, accentRgb) {
   ctx.restore();
 }
 
-function paintEdithCore(ctx, width, height, time, energy, accentRgb) {
-  const side = Math.min(width, height);
-  if (side <= 0) return;
-  const cx = width * 0.5;
-  const cy = height * 0.5;
-  const e = clamp(energy, 0.0, 1.2);
-  const speed = 0.38 + e * 0.62;
-  const scale = clamp(side / 200.0, 0.32, 2.2);
-
-  const highlightRgb = { r: 0x7a, g: 0xff, b: 0xea };
-  const deepRgb = lerpRgb(accentRgb, { r: 0x00, g: 0x3b, b: 0x32 }, 0.58);
-  const steppedPhase = time + 0.16 * Math.sin(time * 4.2);
-
-  ctx.save();
-  ctx.translate(cx, cy);
-
-  for (const rf of [0.27, 0.35, 0.43]) {
-    ctx.strokeStyle = rgba(accentRgb, rf === 0.35 ? 0.32 : 0.16);
-    ctx.lineWidth = 0.75 * scale;
-    drawOval(ctx, 0, 0, side * rf * 2, side * rf * 0.72);
-  }
-  ctx.strokeStyle = rgba(accentRgb, 0.20);
-  ctx.lineWidth = 0.7 * scale;
-  ctx.beginPath();
-  for (let i = 0; i < 8; i++) {
-    const a = (i / 8.0) * Math.PI * 2.0;
-    ctx.moveTo(Math.cos(a) * side * 0.21, Math.sin(a) * side * 0.075);
-    ctx.lineTo(Math.cos(a) * side * 0.43, Math.sin(a) * side * 0.155);
-  }
-  ctx.stroke();
-
-  const sweepAngle = -time * 1.85 * speed;
-  ctx.strokeStyle = rgba(highlightRgb, 0.84);
-  ctx.lineWidth = 1.45 * scale;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.lineTo(Math.cos(sweepAngle) * side * 0.43, Math.sin(sweepAngle) * side * 0.155);
-  ctx.stroke();
-
-  const hexProj = projectMesh(edithHexCageMesh, {
-    radius: side * 0.24,
-    rotX: 0.32 - time * 0.14 * speed,
-    rotY: time * 0.22 * speed,
-    rotZ: 0.08,
-  });
-  drawProjectedWireframe(ctx, edithHexCageMesh, hexProj, {
-    backColor: rgba(deepRgb, 0.22),
-    frontColor: rgba(accentRgb, 0.34),
-    glowColor: rgba(accentRgb, 0.08),
-    scale,
-    strokeWidth: 0.75,
-  });
-
-  const tetraAProj = projectMesh(edithTetraAMesh, {
-    radius: side * 0.21,
-    rotX: 0.28 + steppedPhase * 0.30 * speed,
-    rotY: steppedPhase * 0.65 * speed,
-    rotZ: 0.0,
-  });
-  drawProjectedWireframe(ctx, edithTetraAMesh, tetraAProj, {
-    backColor: rgba(deepRgb, 0.32),
-    frontColor: rgba(accentRgb, 0.92),
-    glowColor: rgba(accentRgb, 0.24 + 0.12 * e),
-    scale,
-  });
-
-  const tetraBProj = projectMesh(edithTetraBMesh, {
-    radius: side * 0.21,
-    rotX: -0.22,
-    rotY: -steppedPhase * 0.65 * speed,
-    rotZ: steppedPhase * 0.26 * speed,
-  });
-  drawProjectedWireframe(ctx, edithTetraBMesh, tetraBProj, {
-    backColor: rgba(deepRgb, 0.28),
-    frontColor: rgba(highlightRgb, 0.84),
-    glowColor: rgba(highlightRgb, 0.18 + 0.12 * e),
-    scale,
-  });
-
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-  for (const v of [...tetraAProj, ...tetraBProj]) {
-    if (v.z > -0.2) {
-      ctx.beginPath();
-      ctx.arc(v.x, v.y, 1.8 * scale, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
-  ctx.save();
-  ctx.rotate(steppedPhase * 0.45 * speed);
-  ctx.strokeStyle = rgba(highlightRgb, 0.72);
-  ctx.lineWidth = 1.45 * scale;
-  ctx.lineCap = 'round';
-  const lockR = side * 0.34;
-  for (let b = 0; b < 4; b++) {
-    const start = b * (Math.PI / 2) + 0.20;
-    ctx.beginPath();
-    ctx.arc(0, 0, lockR, start, start + 0.38);
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  const droneOrbits = [
-    { rx: 0.34, ry: 0.19, tilt: 0.52, speed: 1.05, count: 3 },
-    { rx: 0.40, ry: 0.22, tilt: -0.68, speed: -0.82, count: 3 },
-    { rx: 0.44, ry: 0.25, tilt: 0.92, speed: 0.68, count: 2 },
-  ];
-
-  for (const orbit of droneOrbits) {
-    ctx.save();
-    ctx.rotate(orbit.tilt);
-    const rx = side * orbit.rx;
-    const ry = side * orbit.ry;
-    ctx.strokeStyle = rgba(accentRgb, 0.22);
-    ctx.lineWidth = 0.7 * scale;
-    drawOval(ctx, 0, 0, rx * 2, ry * 2);
-
-    for (let i = 0; i < orbit.count; i++) {
-      const angle = (i / orbit.count) * Math.PI * 2.0 + time * orbit.speed * speed;
-      const px = Math.cos(angle) * rx;
-      const py = Math.sin(angle) * ry;
-      const tx = -Math.sin(angle) * rx * (orbit.speed >= 0 ? 1 : -1);
-      const ty = Math.cos(angle) * ry * (orbit.speed >= 0 ? 1 : -1);
-      const heading = Math.atan2(ty, tx);
-
-      ctx.save();
-      ctx.translate(px, py);
-      ctx.rotate(heading);
-      const s = 4.2 * scale;
-      ctx.fillStyle = rgba(accentRgb, 0.85);
-      ctx.beginPath();
-      ctx.moveTo(s * 1.3, 0);
-      ctx.lineTo(-s, -s * 0.75);
-      ctx.lineTo(-s * 0.55, 0);
-      ctx.lineTo(-s, s * 0.75);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.fillStyle = '#FFFFFF';
-      ctx.beginPath();
-      ctx.arc(0, 0, 1.3 * scale, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
-    ctx.restore();
-  }
-
-  ctx.restore();
-}
-
 // Seeded PRNG (mulberry32) for deterministic starfield matching CoreStarfieldBackdrop
 function createStarfield(count = 96) {
   let state = 20260711;
@@ -1180,8 +967,6 @@ export function paintPersonaCore(ctx, width, height, time, options = {}) {
     paintJarvisCore(ctx, width, height, time, energy, accentRgb);
   } else if (persona === 'visao') {
     paintVisaoCore(ctx, width, height, time, energy, accentRgb);
-  } else if (persona === 'edith') {
-    paintEdithCore(ctx, width, height, time, energy, accentRgb);
   } else {
     paintGeodesicCore(ctx, width, height, time, energy, accentRgb);
   }

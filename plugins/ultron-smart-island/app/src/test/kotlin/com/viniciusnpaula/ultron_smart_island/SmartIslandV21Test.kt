@@ -32,11 +32,11 @@ class SmartIslandV21Test {
     }
 
     @Test
-    fun `IslandDesignTokens resolves all 4 persona signatures and clamps dark luminance`() {
+    fun `IslandDesignTokens resolves all 3 persona signatures and clamps dark luminance`() {
         assertEquals(IslandDesignTokens.PERSONA_ULTRON, IslandDesignTokens.personaColor("ULTRON"))
         assertEquals(IslandDesignTokens.PERSONA_JARVIS, IslandDesignTokens.personaColor("jarvis"))
         assertEquals(IslandDesignTokens.PERSONA_VISAO, IslandDesignTokens.personaColor("Visão"))
-        assertEquals(IslandDesignTokens.PERSONA_EDITH, IslandDesignTokens.personaColor("edith"))
+        assertEquals(IslandDesignTokens.PERSONA_ULTRON, IslandDesignTokens.personaColor("unknown"))
 
         val clampedBlack = IslandDesignTokens.clampMinLuminance(0xFF000000.toInt(), 0.28f)
         assertTrue(IslandDesignTokens.relativeLuminance(clampedBlack) >= 0.27f)
@@ -194,12 +194,12 @@ class SmartIslandV21Test {
         val v20Json = """
             {
               "pluginVersion": "2.0.0",
-              "theme": "EDITH",
+              "theme": "JARVIS",
               "layout": { "widthDp": 160, "oemPreset": "SAMSUNG_ONE_UI" }
             }
         """.trimIndent()
         val migrated = SmartIslandConfig.fromJson(v20Json)
-        assertEquals("EDITH", migrated.theme)
+        assertEquals("JARVIS", migrated.theme)
         assertEquals(160, migrated.layout.widthDp)
         assertEquals(CompanionSide.RIGHT, migrated.layout.companionBubbleSide)
         assertEquals(SpringProfile.BALANCED, migrated.animation.springProfilePortrait)

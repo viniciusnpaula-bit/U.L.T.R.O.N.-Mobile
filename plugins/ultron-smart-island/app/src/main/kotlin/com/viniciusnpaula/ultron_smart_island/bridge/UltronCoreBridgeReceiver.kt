@@ -19,6 +19,8 @@ class UltronCoreBridgeReceiver : BroadcastReceiver() {
         const val EXTRA_SUBTITLE = "subtitle"
         const val EXTRA_ACCENT_COLOR = "accentColor"
         const val EXTRA_PERSONA = "persona"
+        const val EXTRA_AUDIO_LEVEL = "audioLevel"
+        const val EXTRA_SUPPRESS_HEADS_UP = "suppressHeadsUp"
     }
 
     override fun onReceive(context: Context, intent: Intent?) {
@@ -35,22 +37,34 @@ class UltronCoreBridgeReceiver : BroadcastReceiver() {
             return
         }
 
-        val mode = intent.getStringExtra(EXTRA_MODE) ?: "idle"
-        val title = intent.getStringExtra(EXTRA_TITLE) ?: ""
-        val subtitle = intent.getStringExtra(EXTRA_SUBTITLE) ?: ""
-        val persona = intent.getStringExtra(EXTRA_PERSONA)
-        val accentColor = if (intent.hasExtra(EXTRA_ACCENT_COLOR)) {
-            intent.getIntExtra(EXTRA_ACCENT_COLOR, 0)
-        } else {
-            null
+        if (intent.hasExtra(EXTRA_AUDIO_LEVEL)) {
+            val audio = intent.getFloatExtra(EXTRA_AUDIO_LEVEL, 0f)
+            SmartIslandStateStore.updateAudioLevel(audio)
         }
 
-        SmartIslandStateStore.updateFromCore(
-            modeName = mode,
-            title = title,
-            subtitle = subtitle,
-            accentColor = accentColor,
-            persona = persona,
-        )
+        if (intent.hasExtra(EXTRA_SUPPRESS_HEADS_UP)) {
+            val suppressed = intent.getBooleanExtra(EXTRA_SUPPRESS_HEADS_UP, false)
+            SmartIslandStateStore.updateHeadsUpSuppression(suppressed)
+        }
+
+        if (intent.hasExtra(EXTRA_MODE) || intent.hasExtra(EXTRA_TITLE) || intent.hasExtra(EXTRA_PERSONA)) {
+            val mode = intent.getStringExtra(EXTRA_MODE) ?: "idle"
+            val title = intent.getStringExtra(EXTRA_TITLE) ?: ""
+            val subtitle = intent.getStringExtra(EXTRA_SUBTITLE) ?: ""
+            val persona = intent.getStringExtra(EXTRA_PERSONA)
+            val accentColor = if (intent.hasExtra(EXTRA_ACCENT_COLOR)) {
+                intent.getIntExtra(EXTRA_ACCENT_COLOR, 0)
+            } else {
+                null
+            }
+
+            SmartIslandStateStore.updateFromCore(
+                modeName = mode,
+                title = title,
+                subtitle = subtitle,
+                accentColor = accentColor,
+                persona = persona,
+            )
+        }
     }
 }

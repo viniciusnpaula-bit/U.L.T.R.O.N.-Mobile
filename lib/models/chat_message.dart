@@ -7,6 +7,7 @@ class ChatMessage {
     required this.role,
     required this.content,
     required this.createdAt,
+    this.spokenSummary,
   });
 
   final int? id;
@@ -14,6 +15,9 @@ class ChatMessage {
   final ChatRole role;
   final String content;
   final DateTime createdAt;
+
+  /// Resumo curto falado pelo TTS quando [content] é tabular/extenso (Fase 1.1).
+  final String? spokenSummary;
 
   Map<String, Object?> toMap() => {
         'id': id,
@@ -32,5 +36,6 @@ class ChatMessage {
         ),
         content: map['content'] as String,
         createdAt: DateTime.parse(map['created_at'] as String).toLocal(),
+        spokenSummary: map['spoken_summary'] as String?,
       );
 }

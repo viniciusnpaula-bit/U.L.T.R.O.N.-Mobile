@@ -17,10 +17,10 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * Wrapper de Voz Offline do U.L.T.R.O.N. com Bloqueio Anti-Eco (Half-Duplex):
+ * Wrapper de Voz Offline do núcleo ativo com Bloqueio Anti-Eco (Half-Duplex):
  * 1. Mantém flags globais [isSpeaking] e [lastSpeechEndTimestampMs] para garantir que o
- *    microfone (UltronAudioService / SpeechRecognizer) NUNCA seja aberto enquanto o
- *    alto-falante do celular estiver reproduzindo a voz do Ultron.
+ *    microfone (UltronAudioService / AudioCaptureHandler) NUNCA seja aberto enquanto o
+ *    alto-falante do celular estiver reproduzindo a voz do assistente.
  * 2. Permite interromper imediatamente qualquer fala ([stopAll]) antes de abrir o microfone.
  */
 object UltronTtsHelper {
@@ -42,6 +42,8 @@ object UltronTtsHelper {
     private var pendingAudioResult: MethodChannel.Result? = null
     private var pendingAudioCallback: ((Boolean) -> Unit)? = null
     private var pendingAudioFile: File? = null
+    @Volatile
+    private var lastAppContext: Context? = null
     @Volatile
     private var activeSpeakLatch: CountDownLatch? = null
     private var offlineTts: TextToSpeech? = null
@@ -76,9 +78,13 @@ object UltronTtsHelper {
         engine.setSpeechRate(configuredRate)
     }
 
-    private fun markSpeechStarted() {
+    private fun markSpeechStarted(context: Context? = null) {
+        if (context != null) {
+            lastAppContext = context.applicationContext
+        }
         isSpeaking = true
         MainActivity.isUltronSpeakingGlobal = true
+        AudioFocusDucker.acquire(lastAppContext, "bg_tts")
     }
 
     private fun markSpeechEnded() {
@@ -87,6 +93,7 @@ object UltronTtsHelper {
         lastSpeechEndTimestampMs = now
         MainActivity.isUltronSpeakingGlobal = false
         MainActivity.lastSpeechEndTimestampMs = now
+        AudioFocusDucker.release(lastAppContext, "bg_tts")
         activeSpeakLatch?.countDown()
         activeSpeakLatch = null
     }
@@ -160,7 +167,10 @@ object UltronTtsHelper {
         text: String,
         timeoutMs: Long = 25_000L
     ) {
-        val clean = text.trim()
+        val clean = WakeWordMatcher.sanitizeSubservience(
+            text.trim(),
+            UltronAudioService.currentWakeProfile,
+        )
         if (clean.isEmpty()) return
         val latch = CountDownLatch(1)
         activeSpeakLatch?.countDown()
@@ -201,7 +211,7 @@ object UltronTtsHelper {
                 pendingAudioResult = result
                 pendingAudioCallback = onComplete
                 pendingAudioFile = tempFile
-                markSpeechStarted()
+                markSpeechStarted(context)
 
                 val safeVol = volume.coerceIn(0.05f, 1.0f)
                 val mp = MediaPlayer()
@@ -258,7 +268,7 @@ object UltronTtsHelper {
         }
         return try {
             releasePlayer()
-            markSpeechStarted()
+            markSpeechStarted(context)
             val afd = context.assets.openFd(VOICE_ASSET_NAME)
             val mp = MediaPlayer()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -295,7 +305,10 @@ object UltronTtsHelper {
 
     fun speak(context: Context, text: String, playSampleFirst: Boolean = false) {
         if (MainActivity.isForegroundRecognizerActive) return
-        val clean = text.trim()
+        val clean = WakeWordMatcher.sanitizeSubservience(
+            text.trim(),
+            UltronAudioService.currentWakeProfile,
+        )
         if (clean.isEmpty()) {
             playFishVoiceAsset(context)
             return
@@ -334,7 +347,7 @@ object UltronTtsHelper {
     private fun speakWithOfflineEngine(appContext: Context, text: String) {
         if (MainActivity.isForegroundRecognizerActive) return
         scheduleIdleShutdown()
-        markSpeechStarted()
+        markSpeechStarted(appContext)
         if (offlineTts != null && ttsReady) {
             applyConfigToEngine(offlineTts)
             offlineTts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ultron_offline_utt")

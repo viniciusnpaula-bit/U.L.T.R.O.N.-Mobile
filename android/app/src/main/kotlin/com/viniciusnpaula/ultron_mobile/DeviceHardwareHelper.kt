@@ -1,13 +1,19 @@
 package com.viniciusnpaula.ultron_mobile
 
+import android.Manifest
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.KeyguardManager
+import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
@@ -28,12 +34,14 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.AlarmClock
+import android.provider.CalendarContract
 import android.provider.MediaStore
 import android.provider.Settings
 import android.view.KeyEvent
 import java.io.File
 import java.text.Normalizer
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -370,6 +378,65 @@ object DeviceHardwareHelper {
     fun dispatchMediaControl(context: Context, action: String): Boolean =
         dispatchMediaControlVerified(context, action).confirmed
 
+    enum class HapticOutcome(val id: String) {
+        CONFIRMED("confirmed"),
+        UNCERTAIN("uncertain"),
+        FAILED("failed");
+
+        companion object {
+            fun fromId(raw: String?): HapticOutcome = when (raw?.trim()?.lowercase()) {
+                "uncertain", "incerto" -> UNCERTAIN
+                "failed", "falha", "blocked", "bloqueado" -> FAILED
+                else -> CONFIRMED
+            }
+        }
+    }
+
+    fun triggerDeterministicHaptic(context: Context, outcome: HapticOutcome) {
+        val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+            vm?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+        if (vibrator == null || !vibrator.hasVibrator()) return
+        try {
+            when (outcome) {
+                HapticOutcome.CONFIRMED -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        vibrator.vibrate(
+                            VibrationEffect.createOneShot(40L, VibrationEffect.DEFAULT_AMPLITUDE),
+                        )
+                    } else {
+                        @Suppress("DEPRECATION")
+                        vibrator.vibrate(40L)
+                    }
+                }
+                HapticOutcome.UNCERTAIN -> {
+                    val pattern = longArrayOf(0L, 40L, 70L, 40L)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        vibrator.vibrate(pattern, -1)
+                    }
+                }
+                HapticOutcome.FAILED -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        vibrator.vibrate(
+                            VibrationEffect.createOneShot(180L, VibrationEffect.DEFAULT_AMPLITUDE),
+                        )
+                    } else {
+                        @Suppress("DEPRECATION")
+                        vibrator.vibrate(180L)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     fun triggerVibration(context: Context, durationMs: Long) {
         val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
@@ -418,6 +485,15 @@ object DeviceHardwareHelper {
         }
         try {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (nm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                nm.createNotificationChannel(
+                    NotificationChannel(
+                        WAKE_CHANNEL_ID,
+                        "U.L.T.R.O.N. Ações Táticas",
+                        NotificationManager.IMPORTANCE_HIGH,
+                    ),
+                )
+            }
             val pending = PendingIntent.getActivity(
                 context,
                 41,
@@ -439,6 +515,212 @@ object DeviceHardwareHelper {
         } catch (_: Throwable) {
         }
         return false
+    }
+
+    data class SystemToggleResult(
+        val status: String, // "confirmed" | "already_in_state" | "needs_user_action" | "permission_required" | "unsupported" | "failed"
+        val confirmed: Boolean,
+        val currentEnabled: Boolean,
+        val method: String,
+        val detail: String,
+    ) {
+        fun toMap(): Map<String, Any> = mapOf(
+            "status" to status,
+            "confirmed" to confirmed,
+            "currentEnabled" to currentEnabled,
+            "method" to method,
+            "detail" to detail,
+        )
+    }
+
+    fun setBluetoothState(context: Context, desiredEnabled: Boolean): SystemToggleResult {
+        val btManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val adapter = btManager?.adapter ?: return SystemToggleResult(
+            status = "unsupported",
+            confirmed = false,
+            currentEnabled = false,
+            method = "none",
+            detail = "Adaptador Bluetooth indisponível neste aparelho.",
+        )
+
+        val currentState = runCatching { adapter.isEnabled }.getOrDefault(false)
+        if (currentState == desiredEnabled) {
+            return SystemToggleResult(
+                status = "already_in_state",
+                confirmed = true,
+                currentEnabled = currentState,
+                method = "state_check",
+                detail = if (desiredEnabled) "Bluetooth já está ligado." else "Bluetooth já está desligado.",
+            )
+        }
+
+        val hasConnectPerm = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+            PackageManager.PERMISSION_GRANTED
+
+        // 1. Tenta API direta em Android <= 12 (API <= 32). No Android 13+ (API 33+),
+        // BluetoothAdapter.enable()/disable() é bloqueado pelo sistema para apps comuns.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && hasConnectPerm) {
+            val apiTriggered = runCatching {
+                @Suppress("DEPRECATION")
+                if (desiredEnabled) adapter.enable() else adapter.disable()
+            }.getOrDefault(false)
+
+            if (apiTriggered) {
+                for (attempt in 0 until 15) {
+                    runCatching { Thread.sleep(120) }
+                    if (runCatching { adapter.isEnabled }.getOrDefault(!desiredEnabled) == desiredEnabled) {
+                        return SystemToggleResult(
+                            status = "confirmed",
+                            confirmed = true,
+                            currentEnabled = desiredEnabled,
+                            method = "adapter_api",
+                            detail = if (desiredEnabled) {
+                                "Bluetooth ligado via API nativa."
+                            } else {
+                                "Bluetooth desligado via API nativa."
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Android 13+ (ou fallback quando a API direta falhou): Serviço de Acessibilidade opcional
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val isLocked = km?.isKeyguardLocked == true
+        val accessibilityActive = UltronAccessibilityService.isEnabled(context)
+        if (accessibilityActive && !isLocked) {
+            val toggled = UltronAccessibilityService.performBluetoothToggle(context, desiredEnabled)
+            val confirmedNow = runCatching { adapter.isEnabled }.getOrDefault(!desiredEnabled) == desiredEnabled
+            if (toggled && confirmedNow) {
+                return SystemToggleResult(
+                    status = "confirmed",
+                    confirmed = true,
+                    currentEnabled = desiredEnabled,
+                    method = "accessibility",
+                    detail = if (desiredEnabled) {
+                        "Bluetooth ligado automaticamente via Acessibilidade do U.L.T.R.O.N."
+                    } else {
+                        "Bluetooth desligado automaticamente via Acessibilidade do U.L.T.R.O.N."
+                    },
+                )
+            }
+        }
+
+        // 3. Fallback honesto: abre o painel/solicitação ou envia notificação de 1 toque
+        val openedDirectly = if (desiredEnabled && hasConnectPerm) {
+            val enableIntent = Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivitySafely(context, enableIntent, "Ligar Bluetooth")
+        } else {
+            openSettingsPanel(context, "bluetooth")
+        }
+
+        val actionWord = if (desiredEnabled) "ligar" else "desligar"
+        val lockNote = if (accessibilityActive && isLocked) {
+            " A tela está bloqueada, então a Acessibilidade não pôde tocar no botão automaticamente."
+        } else if (!accessibilityActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            " O Android 13+ bloqueia apps de alterar o Bluetooth diretamente sem a Acessibilidade do U.L.T.R.O.N. ativada."
+        } else if (!hasConnectPerm) {
+            " Permissão de dispositivos próximos (BLUETOOTH_CONNECT) ausente."
+        } else {
+            ""
+        }
+
+        val deliveryNote = if (openedDirectly) {
+            " Abri as configurações de Bluetooth para você $actionWord em 1 toque."
+        } else {
+            " Deixei um atalho na notificação para abrir o Bluetooth em 1 toque."
+        }
+
+        val finalEnabled = runCatching { adapter.isEnabled }.getOrDefault(currentState)
+        return SystemToggleResult(
+            status = "needs_user_action",
+            confirmed = false,
+            currentEnabled = finalEnabled,
+            method = "settings_fallback",
+            detail = "Não foi possível $actionWord o Bluetooth silenciosamente.$lockNote$deliveryNote",
+        )
+    }
+
+    fun toggleBluetooth(context: Context): SystemToggleResult {
+        val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+        val current = runCatching { adapter?.isEnabled == true }.getOrDefault(false)
+        return setBluetoothState(context, !current)
+    }
+
+    fun setRingerMode(context: Context, mode: String): Map<String, Any> {
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return mapOf(
+                "confirmed" to false,
+                "mode" to "UNKNOWN",
+                "detail" to "AudioManager indisponível.",
+            )
+
+        val norm = mode.trim().lowercase(Locale.ROOT)
+        val targetMode = when (norm) {
+            "silent", "silencioso", "mudo" -> AudioManager.RINGER_MODE_SILENT
+            "vibrate", "vibrar" -> AudioManager.RINGER_MODE_VIBRATE
+            else -> AudioManager.RINGER_MODE_NORMAL
+        }
+        val targetLabel = when (targetMode) {
+            AudioManager.RINGER_MODE_SILENT -> "SILENCIOSO"
+            AudioManager.RINGER_MODE_VIBRATE -> "VIBRAR"
+            else -> "NORMAL"
+        }
+
+        if (targetMode == AudioManager.RINGER_MODE_SILENT && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            val hasPolicyAccess = nm?.isNotificationPolicyAccessGranted == true
+            if (!hasPolicyAccess) {
+                // Fallback honesto: aplica modo vibrar + silencia mídia sem mentir sobre DND
+                runCatching { audio.ringerMode = AudioManager.RINGER_MODE_VIBRATE }
+                runCatching { adjustMediaVolume(context, "mute", showUi = false) }
+                val actual = when (audio.ringerMode) {
+                    AudioManager.RINGER_MODE_SILENT -> "SILENCIOSO"
+                    AudioManager.RINGER_MODE_VIBRATE -> "VIBRAR"
+                    else -> "NORMAL"
+                }
+                return mapOf(
+                    "confirmed" to (actual == "SILENCIOSO" || actual == "VIBRAR"),
+                    "mode" to actual,
+                    "fallbackApplied" to true,
+                    "detail" to "Sem acesso a Não Perturbe para silêncio total; coloquei em VIBRAR e mutei a mídia.",
+                )
+            }
+        }
+
+        return try {
+            audio.ringerMode = targetMode
+            if (targetMode == AudioManager.RINGER_MODE_SILENT) {
+                runCatching { adjustMediaVolume(context, "mute", showUi = false) }
+            }
+            val actual = when (audio.ringerMode) {
+                AudioManager.RINGER_MODE_SILENT -> "SILENCIOSO"
+                AudioManager.RINGER_MODE_VIBRATE -> "VIBRAR"
+                else -> "NORMAL"
+            }
+            mapOf(
+                "confirmed" to (actual == targetLabel),
+                "mode" to actual,
+                "fallbackApplied" to false,
+                "detail" to "Modo de som definido para $actual.",
+            )
+        } catch (_: SecurityException) {
+            runCatching { audio.ringerMode = AudioManager.RINGER_MODE_VIBRATE }
+            mapOf(
+                "confirmed" to false,
+                "mode" to when (audio.ringerMode) {
+                    AudioManager.RINGER_MODE_SILENT -> "SILENCIOSO"
+                    AudioManager.RINGER_MODE_VIBRATE -> "VIBRAR"
+                    else -> "NORMAL"
+                },
+                "fallbackApplied" to true,
+                "detail" to "Android bloqueou alteração do modo de toque sem permissão de Não Perturbe.",
+            )
+        }
     }
 
     fun openSettingsPanel(context: Context, target: String): Boolean {
@@ -695,7 +977,13 @@ object DeviceHardwareHelper {
         return startActivitySafely(context, intent, "Telefone $number")
     }
 
-    fun appendObsidianEntry(context: Context, subfolder: String, prefix: String, text: String): String? {
+    fun appendObsidianEntry(
+        context: Context,
+        subfolder: String,
+        prefix: String,
+        text: String,
+        fileNameOverride: String? = null,
+    ): String? {
         val clean = text.trim()
         if (clean.isEmpty()) return null
         val publicDocs = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
@@ -710,10 +998,10 @@ object DeviceHardwareHelper {
                 if (!targetDir.exists()) targetDir.mkdirs()
                 val dateName = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
                 val timeStr = SimpleDateFormat("HH:mm", Locale.US).format(Date())
-                val file = if (subfolder == "Inbox") {
-                    File(targetDir, "Inbox.md")
-                } else {
-                    File(targetDir, "$dateName.md")
+                val file = when {
+                    !fileNameOverride.isNullOrBlank() -> File(targetDir, fileNameOverride)
+                    subfolder == "Inbox" -> File(targetDir, "Inbox.md")
+                    else -> File(targetDir, "$dateName.md")
                 }
                 file.appendText("\n- [$timeStr] $prefix$clean\n")
                 return file.name
@@ -721,6 +1009,89 @@ object DeviceHardwareHelper {
             }
         }
         return null
+    }
+
+    data class NextCalendarEventResult(
+        val hasPermission: Boolean,
+        val found: Boolean,
+        val title: String = "",
+        val whenLabel: String = "",
+        val location: String = "",
+    )
+
+    fun getNextCalendarEvent(context: Context): NextCalendarEventResult {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            return NextCalendarEventResult(hasPermission = false, found = false)
+        }
+        val nowMs = System.currentTimeMillis()
+        val endWindowMs = nowMs + 7L * 24L * 60L * 60L * 1000L
+        val projection = arrayOf(
+            CalendarContract.Instances.TITLE,
+            CalendarContract.Instances.BEGIN,
+            CalendarContract.Instances.ALL_DAY,
+            CalendarContract.Instances.EVENT_LOCATION,
+        )
+        var bestTitle = ""
+        var bestBegin = Long.MAX_VALUE
+        var bestAllDay = false
+        var bestLoc = ""
+        runCatching {
+            CalendarContract.Instances.query(
+                context.contentResolver,
+                projection,
+                nowMs,
+                endWindowMs,
+            )?.use { cursor ->
+                val titleIdx = cursor.getColumnIndex(CalendarContract.Instances.TITLE)
+                val beginIdx = cursor.getColumnIndex(CalendarContract.Instances.BEGIN)
+                val allDayIdx = cursor.getColumnIndex(CalendarContract.Instances.ALL_DAY)
+                val locIdx = cursor.getColumnIndex(CalendarContract.Instances.EVENT_LOCATION)
+                while (cursor.moveToNext()) {
+                    val title = if (titleIdx >= 0) cursor.getString(titleIdx)?.trim().orEmpty() else ""
+                    if (title.isEmpty()) continue
+                    val begin = if (beginIdx >= 0) cursor.getLong(beginIdx) else 0L
+                    if (begin < nowMs - 5L * 60L * 1000L) continue
+                    if (begin < bestBegin) {
+                        bestBegin = begin
+                        bestTitle = title
+                        bestAllDay = allDayIdx >= 0 && cursor.getInt(allDayIdx) == 1
+                        bestLoc = if (locIdx >= 0) cursor.getString(locIdx)?.trim().orEmpty() else ""
+                    }
+                }
+            }
+        }
+        if (bestTitle.isEmpty() || bestBegin == Long.MAX_VALUE) {
+            return NextCalendarEventResult(hasPermission = true, found = false)
+        }
+
+        val nowCal = Calendar.getInstance()
+        val evCal = Calendar.getInstance().apply { timeInMillis = bestBegin }
+        val sameDay = nowCal.get(Calendar.YEAR) == evCal.get(Calendar.YEAR) &&
+            nowCal.get(Calendar.DAY_OF_YEAR) == evCal.get(Calendar.DAY_OF_YEAR)
+        val tomorrowCal = (nowCal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, 1) }
+        val isTomorrow = tomorrowCal.get(Calendar.YEAR) == evCal.get(Calendar.YEAR) &&
+            tomorrowCal.get(Calendar.DAY_OF_YEAR) == evCal.get(Calendar.DAY_OF_YEAR)
+        val timeFmt = SimpleDateFormat("HH:mm", Locale("pt", "BR"))
+        val dateFmt = SimpleDateFormat("dd/MM", Locale("pt", "BR"))
+        val dayPrefix = when {
+            sameDay -> "hoje"
+            isTomorrow -> "amanhã"
+            else -> "em ${dateFmt.format(Date(bestBegin))}"
+        }
+        val whenLabel = if (bestAllDay) {
+            "$dayPrefix (dia inteiro)"
+        } else {
+            "$dayPrefix às ${timeFmt.format(Date(bestBegin))}"
+        }
+        return NextCalendarEventResult(
+            hasPermission = true,
+            found = true,
+            title = bestTitle,
+            whenLabel = whenLabel,
+            location = bestLoc,
+        )
     }
 
     fun readDeviceStatus(context: Context): Map<String, Any> {

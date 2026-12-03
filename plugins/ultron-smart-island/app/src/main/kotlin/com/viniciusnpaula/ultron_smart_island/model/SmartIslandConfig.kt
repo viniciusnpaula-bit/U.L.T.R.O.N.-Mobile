@@ -101,6 +101,7 @@ data class PrivacyConfig(
         "com.sec.android.app.camera",
         "com.android.camera",
     ),
+    val suppressNativeHeadsUp: Boolean = false,
 ) {
     // Alias compatível com chamadores da v1.0.
     val excludedApps: List<String>
@@ -231,6 +232,7 @@ data class SmartIslandConfig(
                     "autoHidePackages",
                     JSONArray(privacyAndVisibility.autoHidePackages),
                 )
+                put("suppressNativeHeadsUp", privacyAndVisibility.suppressNativeHeadsUp)
             },
         )
 
@@ -297,6 +299,8 @@ data class SmartIslandConfig(
                 val toolsObj = root.optJSONObject("tools")
                 val colorsObj = toolsObj?.optJSONObject("eventColors")
 
+                val hasLauncherField = toolsObj?.has("launcherFavorites") == true ||
+                    toolsObj?.has("launcherApps") == true
                 val launcherRaw = toolsObj?.optJSONArray("launcherFavorites")
                     ?: toolsObj?.optJSONArray("launcherApps")
                 val launcherList = readStringList(launcherRaw)
@@ -415,6 +419,8 @@ data class SmartIslandConfig(
                             (privacyObj?.optInt("idleTimeoutSec", 10) ?: 10).coerceIn(5, 300),
                         blockedNotificationPackages = blockedPkgs,
                         autoHidePackages = autoHidePkgs,
+                        suppressNativeHeadsUp =
+                            privacyObj?.optBoolean("suppressNativeHeadsUp", false) ?: false,
                     ),
                     gestures = GesturesConfig(
                         singleTap = tapStr?.ifBlank { "DIRECT_OPEN_APP" } ?: "DIRECT_OPEN_APP",
@@ -444,7 +450,7 @@ data class SmartIslandConfig(
                         } else {
                             blockedPkgs
                         },
-                        launcherApps = if (launcherList.isEmpty()) {
+                        launcherApps = if (!hasLauncherField && launcherList.isEmpty()) {
                             ToolsConfig().launcherApps
                         } else {
                             launcherList

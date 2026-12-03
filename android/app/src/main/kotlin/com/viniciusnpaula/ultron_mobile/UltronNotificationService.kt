@@ -364,6 +364,11 @@ class UltronNotificationService : NotificationListenerService() {
                 val audio = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
                 val isPlaying = audio?.isMusicActive ?: sbn.isOngoing
                 DynamicIslandService.updateMediaState(mediaTitle, mediaArtist, isPlaying)
+                DynamicIslandService.notifyMediaPlaybackHint(pkg, isPlaying)
+            } else if (DynamicIslandService.isVideoPackage(pkg)) {
+                val audio = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+                val isPlaying = audio?.isMusicActive ?: sbn.isOngoing
+                DynamicIslandService.notifyMediaPlaybackHint(pkg, isPlaying)
             }
             if (sbn.isOngoing) return
         }
@@ -429,8 +434,10 @@ class UltronNotificationService : NotificationListenerService() {
         val isMedia = extras.containsKey(Notification.EXTRA_MEDIA_SESSION) ||
             notification.category == Notification.CATEGORY_TRANSPORT ||
             pkg.contains("spotify") ||
-            pkg.contains("youtube.music")
+            pkg.contains("youtube.music") ||
+            DynamicIslandService.isVideoPackage(pkg)
         if (isMedia) {
+            DynamicIslandService.notifyMediaPlaybackHint(pkg, false)
             DynamicIslandService.updateMediaState("", "", false)
         }
     }
@@ -542,10 +549,13 @@ class UltronNotificationService : NotificationListenerService() {
         enqueuePendingUrgent(this, payload)
         MainActivity.notifyUrgentNotificationDetected()
 
-        postUrgentNotification(msg, finalScore, reasonLabel)
+        if (!FloatingOrbService.isIslandActive) {
+            postUrgentNotification(msg, finalScore, reasonLabel)
+        }
         DynamicIslandService.showNotificationAlert(msg.sender, msg.text, msg.appLabel)
 
-        if (prefs.getBoolean(KEY_SPEAK_URGENT, false) && (!isNight || isVip)) {
+        val discreetSilent = DiscreetModeStore.evaluate(this).effectiveSilent
+        if (prefs.getBoolean(KEY_SPEAK_URGENT, false) && (!isNight || isVip) && !discreetSilent) {
             UltronTtsHelper.speak(
                 this,
                 "Mensagem urgente de ${msg.sender} no ${msg.appLabel}: ${msg.text.take(160)}",

@@ -45,9 +45,9 @@ class _BootLoadingScreenState extends State<BootLoadingScreen> {
                   children: [
                     const UltronMark(size: 56),
                     const SizedBox(height: 16),
-                    const Text(
-                      'U.L.T.R.O.N.',
-                      style: TextStyle(
+                    Text(
+                      UltronTheme.personaNotifier.value.displayName,
+                      style: const TextStyle(
                         color: UltronColors.textPrimary,
                         fontSize: 20,
                         fontWeight: FontWeight.w600,

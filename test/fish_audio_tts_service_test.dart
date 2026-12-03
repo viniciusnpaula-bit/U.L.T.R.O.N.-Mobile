@@ -249,7 +249,6 @@ void main() {
         'ultron': 'id-ultron',
         'jarvis': 'id-jarvis',
         'visao': 'id-visao',
-        'edith': 'id-edith',
       },
       language: 'pt',
       model: 's2.1-pro',
@@ -264,7 +263,6 @@ void main() {
     expect(cfg.referenceIdFor('ultron'), 'id-ultron');
     expect(cfg.referenceIdFor('jarvis'), 'id-jarvis');
     expect(cfg.referenceIdFor('visao'), 'id-visao');
-    expect(cfg.referenceIdFor('edith'), 'id-edith');
 
     final voice = VoiceService(tts: _SilentTts(), fishService: reloaded);
     await voice.setWakeWordProfile(WakeWordProfile.ultron);
@@ -273,9 +271,7 @@ void main() {
     await voice.speak('Protocolo Jarvis.');
     await voice.setWakeWordProfile(WakeWordProfile.visao);
     await voice.speak('Protocolo Visão.');
-    await voice.setWakeWordProfile(WakeWordProfile.edith);
-    await voice.speak('Protocolo Edith.');
 
-    expect(receivedRefIds, ['id-ultron', 'id-jarvis', 'id-visao', 'id-edith']);
+    expect(receivedRefIds, ['id-ultron', 'id-jarvis', 'id-visao']);
   });
 }

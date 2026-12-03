@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ultron_accessibility_description">Permite que o U.L.T.R.O.N. execute ações agendadas do sistema (como ligar ou desligar o Bluetooth automaticamente no Android 13+).</string>
+</resources>

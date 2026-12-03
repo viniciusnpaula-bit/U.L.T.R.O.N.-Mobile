@@ -54,7 +54,9 @@ import com.viniciusnpaula.ultron_smart_island.service.SmartIslandOverlayControll
 import com.viniciusnpaula.ultron_smart_island.service.SmartIslandOverlayService
 import com.viniciusnpaula.ultron_smart_island.shizuku.ShizukuPermissionHelper
 import com.viniciusnpaula.ultron_smart_island.shizuku.ShizukuStatus
+import com.viniciusnpaula.ultron_smart_island.ui.CollectionGridHelper
 import com.viniciusnpaula.ultron_smart_island.ui.InstalledAppsPickerDialog
+import com.viniciusnpaula.ultron_smart_island.ui.IslandDesignTokens
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -64,6 +66,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_OPEN_TAB = "open_tab"
+        const val EXTRA_OPEN_COLLECTION_PICKER = "open_collection_picker"
     }
 
     private enum class ControlTab { PERMISSIONS, LAYOUT, APPEARANCE, TOOLS }
@@ -139,6 +142,8 @@ class MainActivity : AppCompatActivity() {
 
     // Tab 4: Tools, Voice, History, Colors & Gestures
     private lateinit var launcherSummaryText: TextView
+    private lateinit var collectionGridContainer: LinearLayout
+    private lateinit var suppressHeadsUpSwitch: MaterialSwitch
     private lateinit var micMutedSwitch: MaterialSwitch
     private lateinit var liveDragPreviewSwitch: MaterialSwitch
     private lateinit var splitModeSwitch: MaterialSwitch
@@ -184,6 +189,11 @@ class MainActivity : AppCompatActivity() {
         }
         selectTab(initialTab)
         refreshAllStatuses()
+        if (intent?.getBooleanExtra(EXTRA_OPEN_COLLECTION_PICKER, false) == true) {
+            intent.removeExtra(EXTRA_OPEN_COLLECTION_PICKER)
+            selectTab(ControlTab.TOOLS)
+            openCollectionPickerDialog()
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -192,6 +202,11 @@ class MainActivity : AppCompatActivity() {
         if (intent.getStringExtra(EXTRA_OPEN_TAB) == "tools") {
             selectTab(ControlTab.TOOLS)
             reloadNotificationHistory()
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_COLLECTION_PICKER, false)) {
+            intent.removeExtra(EXTRA_OPEN_COLLECTION_PICKER)
+            selectTab(ControlTab.TOOLS)
+            openCollectionPickerDialog()
         }
     }
 
@@ -1011,6 +1026,20 @@ class MainActivity : AppCompatActivity() {
                             )
                         }
                     }
+                    col.addView(spacer(8))
+                    suppressHeadsUpSwitch = buildSwitchRow(
+                        col = col,
+                        title = "Suprimir banners nativos (heads-up)",
+                        subtitle = "Substitui pop-ups nativos do sistema pela Smart Island via NotificationListener / Shizuku.",
+                    ) { checked ->
+                        updateConfig { cfg ->
+                            cfg.copy(
+                                privacyAndVisibility =
+                                    cfg.privacyAndVisibility.copy(suppressNativeHeadsUp = checked),
+                            )
+                        }
+                        shizukuHelper.setHeadsUpSuppressed(checked)
+                    }
 
                     val lockRow = horizontalRow(topMarginDp = 8)
                     val lsDis = chipButton("Desativado") {
@@ -1200,34 +1229,22 @@ class MainActivity : AppCompatActivity() {
             )
             addView(spacer(12))
 
-            addView(sectionLabel("Atalhos rápidos"))
+            addView(sectionLabel("Coleção de atalhos"))
             addView(
                 surfaceCard().apply {
                     val col = cardBody()
-                    col.addView(cardTitle("Aplicativos favoritos na ilha"))
-                    col.addView(cardSub("Escolha até 8 aplicativos para abrir direto pelo cartão expandido."))
+                    col.addView(cardTitle("Aplicativos salvos na ilha"))
+                    col.addView(cardSub("Toque no '+' para adicionar; pressione e segure um app para reordenar ou remover."))
                     launcherSummaryText = TextView(context).apply {
                         setTextColor(getColor(R.color.ultron_text_secondary))
                         textSize = 12f
                         setPadding(0, dp(8), 0, dp(10))
                     }
                     col.addView(launcherSummaryText)
-                    col.addView(
-                        outlinedBtn("Escolher favoritos").apply {
-                            setOnClickListener {
-                                InstalledAppsPickerDialog.show(
-                                    context = this@MainActivity,
-                                    title = "Favoritos de atalho",
-                                    subtitle = "Selecione até 8 aplicativos para acesso rápido.",
-                                    initialSelected = currentConfig.tools.launcherApps,
-                                    maxSelection = 8,
-                                    onSave = { selectedPkgs ->
-                                        updateToolsConfig { it.copy(launcherApps = selectedPkgs) }
-                                    },
-                                )
-                            }
-                        },
-                    )
+                    collectionGridContainer = LinearLayout(context).apply {
+                        orientation = LinearLayout.VERTICAL
+                    }
+                    col.addView(collectionGridContainer)
                     addView(col)
                 },
             )
@@ -1710,10 +1727,12 @@ class MainActivity : AppCompatActivity() {
             }
 
             launcherSummaryText.text = if (t.launcherApps.isEmpty()) {
-                "Nenhum favorito selecionado."
+                "Nenhum app salvo na coleção."
             } else {
-                "${t.launcherApps.size}/8 app(s) selecionado(s): ${t.launcherApps.take(3).joinToString(", ")}${if (t.launcherApps.size > 3) "..." else ""}"
+                "${t.launcherApps.size}/8 app(s) na coleção · segure para editar"
             }
+            suppressHeadsUpSwitch.isChecked = p.suppressNativeHeadsUp
+            refreshCollectionGrid(t.launcherApps)
             chargingColorButtons.forEach { (hex, btn) ->
                 styleTabChip(btn, t.chargingColor.equals(hex, ignoreCase = true))
             }
@@ -1737,6 +1756,45 @@ class MainActivity : AppCompatActivity() {
         } finally {
             syncingUi = false
         }
+    }
+
+    private fun refreshCollectionGrid(packages: List<String>) {
+        if (!::collectionGridContainer.isInitialized) return
+        val personaAccent = IslandDesignTokens.personaColor(
+            SmartIslandStateStore.currentSnapshot.coreState.persona,
+        )
+        CollectionGridHelper.populateGrid(
+            context = this,
+            container = collectionGridContainer,
+            packages = packages.take(8),
+            accentColor = personaAccent,
+            columns = 6,
+            onLaunchApp = { pkg ->
+                runCatching {
+                    packageManager.getLaunchIntentForPackage(pkg)?.let { launch ->
+                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(launch)
+                    }
+                }
+            },
+            onUpdatePackages = { updatedPkgs ->
+                updateToolsConfig { it.copy(launcherApps = updatedPkgs) }
+            },
+            onAddClick = { openCollectionPickerDialog() },
+        )
+    }
+
+    private fun openCollectionPickerDialog() {
+        InstalledAppsPickerDialog.show(
+            context = this@MainActivity,
+            title = "Adicionar à coleção",
+            subtitle = "Selecione até 8 aplicativos para acesso rápido.",
+            initialSelected = currentConfig.tools.launcherApps,
+            maxSelection = 8,
+            onSave = { selectedPkgs ->
+                updateToolsConfig { it.copy(launcherApps = selectedPkgs) }
+            },
+        )
     }
 
     private fun setSlider(ctrl: SliderControlViews, value: Int, min: Int, unit: String) {

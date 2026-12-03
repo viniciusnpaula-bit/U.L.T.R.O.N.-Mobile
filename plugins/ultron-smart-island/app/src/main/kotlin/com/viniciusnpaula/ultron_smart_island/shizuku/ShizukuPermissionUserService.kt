@@ -66,6 +66,12 @@ class ShizukuPermissionUserService : IShizukuPermissionService.Stub {
         return log.toString().trim()
     }
 
+    override fun setHeadsUpEnabled(enabled: Boolean): String {
+        val value = if (enabled) "1" else "0"
+        val res = exec(listOf("settings", "put", "global", "heads_up_notifications_enabled", value))
+        return "HEADS_UP=${formatResult(res)}"
+    }
+
     private data class ExecResult(
         val exitCode: Int,
         val output: String,

@@ -1,10 +1,12 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:ultron_mobile/ai/local_unit_converter.dart';
 import 'package:ultron_mobile/models/assistant_persona.dart';
 import 'package:ultron_mobile/services/briefing_service.dart';
 import 'package:ultron_mobile/services/cognicao_service.dart';
 import 'package:ultron_mobile/services/device_control_service.dart';
+import 'package:ultron_mobile/services/shizuku_bridge_service.dart';
 import 'package:ultron_mobile/services/speech_text.dart';
 import 'package:ultron_mobile/services/voice_service.dart';
 import 'package:ultron_mobile/services/web_info_service.dart';
@@ -128,7 +130,7 @@ void main() {
   });
 
   group('AssistantPersona & SpeechStyle', () {
-    test('maps all 4 wake-word profiles to distinct personas and accent colors', () {
+    test('maps all 3 wake-word profiles to distinct personas and accent colors', () {
       final colors = <Color>{};
       for (final profile in WakeWordProfile.values) {
         final persona = AssistantPersona.forWakeProfile(profile);
@@ -137,8 +139,8 @@ void main() {
         expect(persona.promptDirective, isNotEmpty);
         colors.add(persona.accentColor);
       }
-      expect(colors.length, 4);
-      expect(AssistantPersona.all.length, 4);
+      expect(colors.length, 3);
+      expect(AssistantPersona.all.length, 3);
     });
 
     test('SpeechStyle.fromId parses valid ids and falls back to direto', () {
@@ -209,6 +211,117 @@ void main() {
 
       final snap = await fakeWeb.fetchWeather(city: 'São Paulo');
       expect(snap, isA<WeatherSnapshot>());
+    });
+
+    test('CognicaoService enforces Ultron anti-subservience & Discreet Mode visual card',
+        () {
+      const cog = CognicaoService();
+      final pre = cog.analyzePrompt('verifica a bateria', activeProfileId: 'ultron');
+      expect(pre.directivePrompt, contains('senhor'));
+      expect(pre.directivePrompt, contains('mestre'));
+      expect(pre.directivePrompt, contains('patrão'));
+
+      final postUltron = cog.auditResponse(
+        cleanReplyText: 'Sim, senhor, bateria em 82%, meu mestre.',
+        executedTools: const <String>[],
+        activeProfileId: 'ultron',
+        discreetMode: true,
+      );
+      expect(postUltron.text.toLowerCase(), isNot(contains('senhor')));
+      expect(postUltron.text.toLowerCase(), isNot(contains('mestre')));
+      expect(postUltron.muteAudio, isTrue);
+      expect(postUltron.expandVisualCard, isTrue);
+      expect(postUltron.speakText, isEmpty);
+    });
+
+    test('LocalUnitConverter, Shizuku fast-path, SfxEvent dispatch & openVaultPlugin Contract 4',
+        () async {
+      final conv = LocalUnitConverter.tryConvert('10 cv em kw');
+      expect(conv, isNotNull);
+      expect(conv!.display, contains('7,36 kW'));
+
+      final deviceCalls = <MethodCall>[];
+      final sfxCalls = <MethodCall>[];
+      const deviceChannel =
+          MethodChannel('com.viniciusnpaula.ultron_mobile/device_test_unit');
+      const sfxChannel =
+          MethodChannel('com.viniciusnpaula.ultron_mobile/sfx_test_unit');
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(deviceChannel, (call) async {
+        deviceCalls.add(call);
+        if (call.method == 'shizukuSetRotationLocked') {
+          return <String, Object?>{
+            'success': true,
+            'message': 'Rotação travada via Shizuku.',
+          };
+        }
+        return true;
+      });
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(sfxChannel, (call) async {
+        sfxCalls.add(call);
+        return true;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(deviceChannel, null);
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(sfxChannel, null);
+      });
+
+      final device = DeviceControlService(
+        channel: deviceChannel,
+        sfxChannel: sfxChannel,
+        shizukuProvider: () => ShizukuBridgeService(channel: deviceChannel),
+      );
+
+      final unitRes = await device.tryExecuteNaturalCommand('10 cv em kw');
+      expect(unitRes, isNotNull);
+      expect(unitRes!.handled, isTrue);
+      expect(unitRes.message, contains('7,36 kW'));
+
+      final shizukuRes =
+          await device.tryExecuteNaturalCommand('travar a rotação');
+      expect(shizukuRes, isNotNull);
+      expect(shizukuRes!.handled, isTrue);
+      expect(shizukuRes.message, contains('Rotação travada via Shizuku'));
+
+      // SfxEvent suppressed in discreetMode
+      final suppressed = await device.playSfxEvent(
+        SfxEvent.actionDone,
+        discreetMode: true,
+      );
+      expect(suppressed, isFalse);
+      expect(sfxCalls, isEmpty);
+
+      final played = await device.playSfxEvent(
+        SfxEvent.jarvisTakeover,
+        sfxBank: 'jarvis_cobalt_chime',
+      );
+      expect(played, isTrue);
+      expect(sfxCalls.single.method, 'playSfx');
+      expect(sfxCalls.single.arguments, {
+        'event': 'jarvis_takeover',
+        'cue': 'jarvis_takeover',
+        'sfxBank': 'jarvis_cobalt_chime',
+        'bypassDiscreet': false,
+        'volume': 1.0,
+      });
+
+      final opened = await device.openVaultPlugin(
+        primaryHex: '#3E8FBF',
+        sfxBank: 'jarvis_cobalt_chime',
+        discreetMode: true,
+      );
+      expect(opened, isTrue);
+      final vaultCall =
+          deviceCalls.firstWhere((c) => c.method == 'openVaultPlugin');
+      expect(vaultCall.arguments, {
+        'primaryHex': '#3E8FBF',
+        'sfxBank': 'jarvis_cobalt_chime',
+        'discreetMode': true,
+      });
     });
   });
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -38,6 +40,9 @@ class _DesktopPairingScreenState extends State<DesktopPairingScreen> {
   bool _systemNotificationAccess = false;
   bool _isPaired = false;
   bool _busy = false;
+  bool _checkingLive = false;
+  DesktopConnectionState _connState = DesktopConnectionState.unpaired;
+  int? _latencyMs;
   String _pairedSummary = '';
   String _status = 'Escaneie o QR Code no U.L.T.R.O.N. Desktop para parear.';
 
@@ -68,14 +73,45 @@ class _DesktopPairingScreenState extends State<DesktopPairingScreen> {
         _urlCtrl.text = existing.baseUrl;
         _deviceCtrl.text = existing.deviceId;
         _allowNonPrivate = existing.allowNonPrivateHost;
-        _status = 'Desktop pareado e pronto para comandos na rede local.';
+        _connState = DesktopConnectionState.offline;
+        _status = 'Verificando conexão real com o PC...';
       } else {
         _isPaired = false;
+        _connState = DesktopConnectionState.unpaired;
+        _latencyMs = null;
         _pairedSummary = '';
+        _status = 'Nenhum PC pareado. Escaneie o QR Code no U.L.T.R.O.N. Desktop.';
       }
       _notificationsOptIn = optIn;
       _systemNotificationAccess = sysAccess;
     });
+    if (existing != null) {
+      await _verifyLiveConnection();
+    }
+  }
+
+  Future<void> _verifyLiveConnection() async {
+    if (_checkingLive) return;
+    if (mounted) {
+      setState(() => _checkingLive = true);
+    }
+    try {
+      final live = await _pairing.checkConnection(
+        timeout: const Duration(seconds: 3),
+      );
+      _deviceService.updateKnownDesktopStatus(live);
+      if (!mounted) return;
+      setState(() {
+        _connState = live.state;
+        _latencyMs = live.latencyMs;
+        _isPaired = live.isPaired;
+        _status = live.detail;
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _checkingLive = false);
+      }
+    }
   }
 
   Future<void> _applyPairingUri(String rawUri) async {
@@ -100,9 +136,10 @@ class _DesktopPairingScreenState extends State<DesktopPairingScreen> {
         _urlCtrl.text = config.baseUrl;
         _deviceCtrl.text = config.deviceId;
         _allowNonPrivate = config.allowNonPrivateHost;
-        _status = '✅ Pareado com ${config.baseUrl} (${config.deviceId})! '
-            'Kill Switch LAN também sincronizado.';
+        _connState = DesktopConnectionState.offline;
+        _status = 'Pareado com ${config.baseUrl}. Testando resposta do PC...';
       });
+      await _verifyLiveConnection();
     } catch (e) {
       if (!mounted) return;
       setState(() => _status = '⚠️ Falha ao parear via link/QR: $e');
@@ -113,13 +150,18 @@ class _DesktopPairingScreenState extends State<DesktopPairingScreen> {
     if (_busy) return;
     setState(() {
       _busy = true;
-      _status = 'Abrindo câmera para ler o QR Code do Desktop...';
+      _status = 'Abrindo leitor tático para QR Code do Desktop...';
     });
     try {
       final scanned = await _deviceService.scanPairingQr();
       if (!mounted) return;
       if (scanned == null || scanned.trim().isEmpty) {
         setState(() => _status = 'Leitura de QR Code cancelada.');
+        return;
+      }
+      if (scanned.trim() == '__PASTE_LINK__') {
+        setState(() => _busy = false);
+        await _pastePairingLink();
         return;
       }
       await _applyPairingUri(scanned);
@@ -162,6 +204,8 @@ class _DesktopPairingScreenState extends State<DesktopPairingScreen> {
     if (!mounted) return;
     setState(() {
       _isPaired = false;
+      _connState = DesktopConnectionState.unpaired;
+      _latencyMs = null;
       _pairedSummary = '';
       _status = 'Pareamento Desktop removido.';
     });
@@ -186,8 +230,10 @@ class _DesktopPairingScreenState extends State<DesktopPairingScreen> {
       setState(() {
         _isPaired = true;
         _pairedSummary = '${config.deviceId} • ${config.baseUrl}';
-        _status = 'Pareamento Desktop salvo com segurança.';
+        _connState = DesktopConnectionState.offline;
+        _status = 'Pareamento salvo. Testando conexão real com o PC...';
       });
+      await _verifyLiveConnection();
     } catch (e) {
       if (!mounted) return;
       setState(() => _status = 'Erro ao salvar pareamento: $e');
@@ -254,6 +300,26 @@ class _DesktopPairingScreenState extends State<DesktopPairingScreen> {
   Widget build(BuildContext context) {
     final accent = UltronTheme.accentOf(context);
     final onAccent = UltronTheme.onAccentFor(accent);
+    final isOnline = _connState == DesktopConnectionState.online;
+    final isAuthErr = _connState == DesktopConnectionState.authError;
+    final statusIcon = isOnline
+        ? Icons.cloud_done_rounded
+        : _isPaired
+            ? Icons.cloud_off_rounded
+            : Icons.link_off_rounded;
+    final statusColor = isOnline
+        ? const Color(0xFF22C55E)
+        : _isPaired
+            ? const Color(0xFFF59E0B)
+            : const Color(0xFF9A9AA3);
+    final statusHeader = isOnline
+        ? 'PC conectado e online${_latencyMs != null ? ' (${_latencyMs}ms)' : ''}'
+        : isAuthErr
+            ? 'PC pareado, mas assinatura HMAC recusada'
+            : _isPaired
+                ? 'PC pareado, mas offline ou inacessível'
+                : 'Nenhum PC conectado';
+
     return Scaffold(
       backgroundColor: const Color(0xFF080808),
       appBar: AppBar(title: const Text('Parear com U.L.T.R.O.N. Desktop')),
@@ -266,9 +332,11 @@ class _DesktopPairingScreenState extends State<DesktopPairingScreen> {
               color: const Color(0xFF111114),
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: _isPaired
-                    ? accent.withValues(alpha: 0.7)
-                    : Colors.white24,
+                color: isOnline
+                    ? const Color(0xFF22C55E).withValues(alpha: 0.7)
+                    : _isPaired
+                        ? const Color(0xFFF59E0B).withValues(alpha: 0.7)
+                        : Colors.white24,
               ),
             ),
             child: Column(
@@ -276,24 +344,23 @@ class _DesktopPairingScreenState extends State<DesktopPairingScreen> {
               children: [
                 Row(
                   children: [
-                    Icon(
-                      _isPaired ? Icons.link : Icons.link_off,
-                      color: _isPaired
-                          ? const Color(0xFF22C55E)
-                          : const Color(0xFF9A9AA3),
-                    ),
+                    Icon(statusIcon, color: statusColor),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        _isPaired
-                            ? 'Conectado ao Desktop'
-                            : 'Nenhum Desktop pareado',
+                        statusHeader,
                         style: const TextStyle(
                           fontWeight: FontWeight.w700,
                           fontSize: 15,
                         ),
                       ),
                     ),
+                    if (_checkingLive)
+                      const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
                   ],
                 ),
                 if (_pairedSummary.isNotEmpty) ...[
@@ -308,13 +375,24 @@ class _DesktopPairingScreenState extends State<DesktopPairingScreen> {
                   _status,
                   style: const TextStyle(color: Color(0xFF9A9AA3), fontSize: 13),
                 ),
+                if (_isPaired && !isOnline) ...[
+                  const SizedBox(height: 8),
+                  const Text(
+                    '• Verifique se o U.L.T.R.O.N. Desktop está aberto no PC.\n'
+                    '• Confirme que o celular e o PC estão no mesmo Wi-Fi ou Tailscale.\n'
+                    '• Se o IP do PC mudou, clique abaixo para re-escanear o QR Code.',
+                    style: TextStyle(color: Color(0xFFFBBF24), fontSize: 11.5, height: 1.35),
+                  ),
+                ],
                 if (_isPaired) ...[
                   const SizedBox(height: 12),
                   Row(
                     children: [
                       Expanded(
                         child: OutlinedButton.icon(
-                          onPressed: _busy ? null : () => _sendTestCommand('ping'),
+                          onPressed: (_busy || _checkingLive)
+                              ? null
+                              : _verifyLiveConnection,
                           icon: const Icon(Icons.wifi_tethering, size: 18),
                           label: const Text('Testar conexão'),
                         ),
@@ -357,26 +435,60 @@ class _DesktopPairingScreenState extends State<DesktopPairingScreen> {
             ),
           ),
           const SizedBox(height: 16),
-          const Text(
-            'No computador, abra o U.L.T.R.O.N. Desktop, clique em "parear celular" na barra superior e aponte a câmera:',
-            style: TextStyle(color: Colors.white70, fontSize: 13),
-          ),
-          const SizedBox(height: 12),
-          FilledButton.icon(
-            onPressed: _busy ? null : _scanQrCode,
-            style: FilledButton.styleFrom(
-              backgroundColor: accent,
-              foregroundColor: onAccent,
-              padding: const EdgeInsets.symmetric(vertical: 14),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFF141419),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: accent.withValues(alpha: 0.4)),
             ),
-            icon: const Icon(Icons.qr_code_scanner),
-            label: const Text('ESCANEAR QR CODE DO DESKTOP'),
-          ),
-          const SizedBox(height: 10),
-          OutlinedButton.icon(
-            onPressed: _busy ? null : _pastePairingLink,
-            icon: const Icon(Icons.content_paste_go),
-            label: const Text('Colar link de pareamento (ultron://pair)'),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.qr_code_2_rounded, color: accent, size: 22),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Pareamento rápido por QR Code',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  '1. No computador, abra o U.L.T.R.O.N. Desktop e clique em "Parear Celular".\n'
+                  '2. Toque abaixo para abrir o leitor tático (com lanterna) e aponte para o QR Code.',
+                  style: TextStyle(color: Colors.white70, fontSize: 12.5, height: 1.35),
+                ),
+                const SizedBox(height: 12),
+                FilledButton.icon(
+                  onPressed: _busy ? null : _scanQrCode,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: accent,
+                    foregroundColor: onAccent,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                  icon: const Icon(Icons.qr_code_scanner),
+                  label: Text(
+                    _isPaired
+                        ? 'RE-ESCANEAR QR CODE DO PC'
+                        : 'ESCANEAR QR CODE DO PC',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: _busy ? null : _pastePairingLink,
+                  icon: const Icon(Icons.content_paste_go),
+                  label: const Text('Colar link de pareamento (ultron://pair)'),
+                ),
+              ],
+            ),
           ),
           if (widget.actionsService != null) ...[
             const Divider(height: 28),

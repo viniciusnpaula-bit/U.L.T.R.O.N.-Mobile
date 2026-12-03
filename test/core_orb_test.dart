@@ -182,7 +182,7 @@ void main() {
   });
 
   testWidgets(
-      'CoreOrb renders distinct 3D cores for Ultron, Jarvis, Visão and Edith without throwing',
+      'CoreOrb renders distinct 3D cores for Ultron, Jarvis and Visão without throwing',
       (tester) async {
     for (final profile in WakeWordProfile.values) {
       final persona = AssistantPersona.forWakeProfile(profile);

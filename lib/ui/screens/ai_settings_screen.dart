@@ -9,6 +9,7 @@ import '../../services/audio_vad_buffer.dart';
 import '../../services/device_control_service.dart';
 import '../../services/speech_text.dart';
 import '../../services/spotify_service.dart';
+import '../../services/synthesis_protocol_service.dart';
 import '../theme/ultron_theme.dart';
 
 class AiSettingsScreen extends StatefulWidget {
@@ -48,6 +49,9 @@ class _AiSettingsScreenState extends State<AiSettingsScreen> {
   bool _fetchingModels = false;
   bool _spotifyConnected = false;
   WakeWordProfile _wakeWordProfile = WakeWord.activeProfile;
+  List<WakeWordProfile> _unlockedProfiles = const <WakeWordProfile>[
+    WakeWordProfile.ultron,
+  ];
   bool _floatingOrbRunning = false;
   String? _testingProviderId;
 
@@ -76,6 +80,7 @@ class _AiSettingsScreenState extends State<AiSettingsScreen> {
     final spClientId = await _spotifyService.loadClientId();
     final spConnected = await _spotifyService.isConnected();
     final wakeProf = await _deviceService.getWakeWordProfile();
+    final synthesisState = await SynthesisProtocolService().load();
     final orbRunning = await _deviceService.isFloatingOrbRunning();
     if (!mounted) return;
     setState(() {
@@ -86,7 +91,10 @@ class _AiSettingsScreenState extends State<AiSettingsScreen> {
       }
       _spotifyClientId.text = spClientId;
       _spotifyConnected = spConnected;
-      _wakeWordProfile = wakeProf;
+      _unlockedProfiles = synthesisState.unlockedWakeProfiles;
+      _wakeWordProfile = synthesisState.isProfileUnlocked(wakeProf)
+          ? wakeProf
+          : WakeWordProfile.ultron;
       _floatingOrbRunning = orbRunning;
       _loading = false;
     });
@@ -1216,7 +1224,7 @@ class _AiSettingsScreenState extends State<AiSettingsScreen> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Text(
-                          'WAKE-WORD MULTI-PERFIL & ORBE FLUTUANTE',
+                          'ORBE FLUTUANTE',
                           style: TextStyle(
                             color: _accent,
                             fontSize: 11,
@@ -1224,54 +1232,56 @@ class _AiSettingsScreenState extends State<AiSettingsScreen> {
                             letterSpacing: 1.0,
                           ),
                         ),
-                        const SizedBox(height: 6),
-                        const Text(
-                          'Escolha a palavra de ativação do motor offline sherpa-onnx KWS (tolerância Levenshtein ≤ 1 e hot-swap sem reiniciar):',
-                          style: TextStyle(
-                            color: Color(0xFF9A9AA3),
-                            fontSize: 10,
+                        if (_unlockedProfiles.length > 1) ...[
+                          const SizedBox(height: 6),
+                          const Text(
+                            'Palavra de ativação do motor offline sherpa-onnx KWS:',
+                            style: TextStyle(
+                              color: Color(0xFF9A9AA3),
+                              fontSize: 10,
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 8),
-                        Row(
-                          children: [
-                            for (final wp in WakeWordProfile.values)
-                              Expanded(
-                                child: Padding(
-                                  padding: const EdgeInsets.only(right: 6),
-                                  child: OutlinedButton(
-                                    key: ValueKey('ai_settings_wake_${wp.id}'),
-                                    onPressed: () =>
-                                        _selectWakeWordProfile(wp),
-                                    style: OutlinedButton.styleFrom(
-                                      backgroundColor: _wakeWordProfile == wp
-                                          ? _accent
-                                          : const Color(0xFF18181D),
-                                      foregroundColor: _wakeWordProfile == wp
-                                          ? _onAccent
-                                          : _rose,
-                                      side: BorderSide(
-                                        color: _wakeWordProfile == wp
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              for (final wp in _unlockedProfiles)
+                                Expanded(
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(right: 6),
+                                    child: OutlinedButton(
+                                      key: ValueKey('ai_settings_wake_${wp.id}'),
+                                      onPressed: () =>
+                                          _selectWakeWordProfile(wp),
+                                      style: OutlinedButton.styleFrom(
+                                        backgroundColor: _wakeWordProfile == wp
                                             ? _accent
-                                            : _border,
+                                            : const Color(0xFF18181D),
+                                        foregroundColor: _wakeWordProfile == wp
+                                            ? _onAccent
+                                            : _rose,
+                                        side: BorderSide(
+                                          color: _wakeWordProfile == wp
+                                              ? _accent
+                                              : _border,
+                                        ),
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 4,
+                                        ),
                                       ),
-                                      visualDensity: VisualDensity.compact,
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 4,
-                                      ),
-                                    ),
-                                    child: Text(
-                                      wp.label.toUpperCase(),
-                                      style: const TextStyle(
-                                        fontSize: 9.5,
-                                        fontWeight: FontWeight.bold,
+                                      child: Text(
+                                        wp.label.toUpperCase(),
+                                        style: const TextStyle(
+                                          fontSize: 9.5,
+                                          fontWeight: FontWeight.bold,
+                                        ),
                                       ),
                                     ),
                                   ),
                                 ),
-                              ),
-                          ],
-                        ),
+                            ],
+                          ),
+                        ],
                         const SizedBox(height: 6),
                         SwitchListTile.adaptive(
                           key: const ValueKey('floating_orb_switch'),

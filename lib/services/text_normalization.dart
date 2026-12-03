@@ -51,3 +51,99 @@ class PtBrTextNormalizer {
     return foldSameLength(text).replaceAll(RegExp(r'\s+'), ' ').trim();
   }
 }
+
+/// Deterministic parser for short spoken confirmation replies in PT-BR.
+///
+/// Returns `true` for clear approvals ("sim", "confirmo", "pode ligar"),
+/// `false` for clear cancellations ("não", "cancela", "abortar"), or `null`
+/// when the transcript is ambiguous or background noise.
+class VoiceConfirmationParser {
+  VoiceConfirmationParser._();
+
+  static const Set<String> _negativePhrases = <String>{
+    'nao',
+    'n',
+    'cancela',
+    'cancelar',
+    'cancelado',
+    'negativo',
+    'abortar',
+    'aborta',
+    'para',
+    'pare',
+    'parar',
+    'deixa',
+    'deixa quieto',
+    'nao liga',
+    'nao ligar',
+    'nao ligue',
+    'nao quero',
+    'esquece',
+    'esqueca',
+    'nunca',
+    'recusar',
+    'rejeitar',
+  };
+
+  static const Set<String> _affirmativePhrases = <String>{
+    'sim',
+    's',
+    'confirmo',
+    'confirmar',
+    'confirmado',
+    'pode ligar',
+    'pode',
+    'pode ir',
+    'pode fazer',
+    'liga',
+    'ligue',
+    'ligar',
+    'autorizo',
+    'autorizar',
+    'aprovo',
+    'aprovar',
+    'aprovado',
+    'ok',
+    'okei',
+    'okay',
+    'afirmativo',
+    'positivo',
+    'manda',
+    'manda ver',
+    'vai',
+    'isso',
+    'claro',
+    'com certeza',
+    'fechado',
+  };
+
+  static bool? parse(String transcript) {
+    final normalized = PtBrTextNormalizer.normalizePhrase(transcript);
+    if (normalized.isEmpty) return null;
+
+    if (_negativePhrases.contains(normalized)) return false;
+    final words = normalized.split(' ');
+    if (words.first == 'nao' ||
+        words.any((w) =>
+            w == 'cancela' ||
+            w == 'cancelar' ||
+            w == 'abortar' ||
+            w == 'negativo')) {
+      return false;
+    }
+
+    if (_affirmativePhrases.contains(normalized)) return true;
+    for (final phrase in _affirmativePhrases) {
+      if (phrase.contains(' ') && normalized.contains(phrase)) {
+        return true;
+      }
+    }
+    if (words.first == 'sim' ||
+        words.first == 'confirmo' ||
+        words.first == 'aprovar' ||
+        words.first == 'ok') {
+      return true;
+    }
+    return null;
+  }
+}

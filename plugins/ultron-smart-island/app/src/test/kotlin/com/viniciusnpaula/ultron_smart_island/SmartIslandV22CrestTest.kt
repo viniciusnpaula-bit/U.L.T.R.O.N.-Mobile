@@ -259,4 +259,23 @@ class SmartIslandV22CrestTest {
             IslandDesignTokens.formatCompactChargingTitle(batteryPct = 66, watts = 25.0f, ledMatrixEnabled = false),
         )
     }
+
+    @Test
+    fun `SmartIslandStateStore tracks audioLevel and suppressHeadsUp and config preserves suppressNativeHeadsUp`() {
+        SmartIslandStateStore.updateAudioLevel(0.74f)
+        assertEquals(0.74f, SmartIslandStateStore.currentSnapshot.audioLevel, 0.01f)
+
+        SmartIslandStateStore.updateHeadsUpSuppression(true)
+        assertTrue(SmartIslandStateStore.currentSnapshot.suppressHeadsUp)
+
+        val cfg = SmartIslandConfig(
+            privacyAndVisibility = com.viniciusnpaula.ultron_smart_island.model.PrivacyConfig(
+                suppressNativeHeadsUp = true,
+            ),
+            tools = ToolsConfig(launcherApps = emptyList()),
+        )
+        val parsed = SmartIslandConfig.fromJson(cfg.toJson())
+        assertTrue(parsed.privacyAndVisibility.suppressNativeHeadsUp)
+        assertTrue(parsed.tools.launcherApps.isEmpty())
+    }
 }

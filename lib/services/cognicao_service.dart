@@ -1,3 +1,4 @@
+import '../ai/profile_registry.dart';
 import 'voice_emotion_parser.dart';
 
 /// Complexidade estimada do pedido antes da chamada ao LLM.
@@ -27,6 +28,25 @@ class CognitivePreAnalysis {
   final CognitiveTtsTone ttsTone;
 }
 
+/// Resultado estrutural da regra anti-fala linear ([spokenSummary] vs [visualContent]).
+class SpokenSummaryResult {
+  const SpokenSummaryResult({
+    required this.spokenSummary,
+    required this.visualContent,
+    required this.wasCondensed,
+    this.category = 'plain',
+    this.itemCount = 0,
+  });
+
+  final String spokenSummary;
+  final String visualContent;
+  final bool wasCondensed;
+
+  /// Categoria estrutural: 'plain' | 'list' | 'table' | 'search' | 'eletrica'.
+  final String category;
+  final int itemCount;
+}
+
 /// Resultado da auditoria pós-IA contra alucinação de execução e respostas vazias.
 class CognitivePostAudit {
   const CognitivePostAudit({
@@ -36,6 +56,9 @@ class CognitivePostAudit {
     required this.sanitizedEmptyReply,
     this.detectedClaim,
     this.detectedEmotion = VoiceEmotion.neutro,
+    this.hasCondensedSpeech = false,
+    this.muteAudio = false,
+    this.expandVisualCard = false,
   });
 
   final String text;
@@ -44,6 +67,12 @@ class CognitivePostAudit {
   final bool sanitizedEmptyReply;
   final String? detectedClaim;
   final VoiceEmotion detectedEmotion;
+  final bool hasCondensedSpeech;
+  final bool muteAudio;
+  final bool expandVisualCard;
+
+  String get spokenSummary => speakText;
+  String get visualContent => text;
 }
 
 /// Camada Cognitiva Determinística & Guardrails (Marco 1 — v1.6.0).
@@ -104,7 +133,10 @@ class CognicaoService {
   );
 
   /// Pré-processa a entrada do usuário localmente antes da chamada ao LLM.
-  CognitivePreAnalysis analyzePrompt(String userPrompt) {
+  CognitivePreAnalysis analyzePrompt(
+    String userPrompt, {
+    String activeProfileId = 'ultron',
+  }) {
     final trimmed = userPrompt.trim();
     final isUrgent = _urgencyRegex.hasMatch(trimmed);
     final isSensitive = _sensitiveTopicRegex.hasMatch(trimmed);
@@ -137,6 +169,11 @@ class CognicaoService {
     final directives = <String>[
       'Regra de Honestidade: NUNCA afirme que executou uma ação de hardware, mensagem, Obsidian, alarme ou PC sem emitir a tag [ACTION:...] correspondente.',
     ];
+    final subservienceDirective =
+        ProfileRegistry.buildSubservienceDirective(activeProfileId);
+    if (subservienceDirective.isNotEmpty) {
+      directives.add(subservienceDirective);
+    }
     CognitiveTtsTone tone = CognitiveTtsTone.normal;
 
     if (isSensitive) {
@@ -205,9 +242,14 @@ class CognicaoService {
     required String cleanReplyText,
     required List<String> executedTools,
     bool isUrgent = false,
+    String activeProfileId = 'ultron',
+    bool discreetMode = false,
   }) {
     final emotionParsed = VoiceEmotionParser.parse(cleanReplyText);
-    var text = emotionParsed.cleanText.trim();
+    var text = ProfileRegistry.sanitizeForbiddenSubservience(
+      emotionParsed.cleanText.trim(),
+      profileId: activeProfileId,
+    );
     final detectedEmotion = emotionParsed.emotion;
     var sanitizedEmpty = false;
     if (text.isEmpty) {
@@ -251,12 +293,16 @@ class CognicaoService {
           : '⚠️ Ação não confirmada pelo sistema: $summary';
       return CognitivePostAudit(
         text: honestText,
-        speakText: openedApp
-            ? 'O aplicativo estava fechado, então abri para você. Toque em play para iniciar.'
-            : 'Atenção: não consegui concluir a ação solicitada. Verifique se o aplicativo está aberto.',
+        speakText: discreetMode
+            ? ''
+            : (openedApp
+                ? 'O aplicativo estava fechado, então abri para você. Toque em play para iniciar.'
+                : 'Atenção: não consegui concluir a ação solicitada. Verifique se o aplicativo está aberto.'),
         hallucinatedExecution: true,
         sanitizedEmptyReply: false,
         detectedClaim: summary,
+        muteAudio: discreetMode,
+        expandVisualCard: discreetMode,
       );
     }
 
@@ -270,21 +316,185 @@ class CognicaoService {
         final guardedText = '$text\n\n$warning';
         return CognitivePostAudit(
           text: guardedText,
-          speakText:
-              'Atenção: nenhuma ação do sistema foi executada neste turno.',
+          speakText: discreetMode
+              ? ''
+              : 'Atenção: nenhuma ação do sistema foi executada neste turno.',
           hallucinatedExecution: true,
           sanitizedEmptyReply: false,
           detectedClaim: claim,
+          muteAudio: discreetMode,
+          expandVisualCard: discreetMode,
         );
       }
     }
 
+    final summary = buildSpokenSummary(text);
     return CognitivePostAudit(
       text: text,
-      speakText: text,
+      speakText: discreetMode ? '' : summary.spokenSummary,
       hallucinatedExecution: false,
       sanitizedEmptyReply: sanitizedEmpty,
       detectedEmotion: detectedEmotion,
+      hasCondensedSpeech: summary.wasCondensed,
+      muteAudio: discreetMode,
+      expandVisualCard: discreetMode,
+    );
+  }
+
+  static final RegExp _listItemRegex = RegExp(
+    r'^\s*(?:[-*•▪►]|\d{1,2}[.)])\s+\S',
+  );
+  static final RegExp _tableSeparatorRegex = RegExp(
+    r'^\s*\|?[\s:-]+\|[\s|:-]*$',
+  );
+  static final RegExp _eletricaMarkerRegex = RegExp(
+    r'\b(memorial|nbr\s*5410|corrente\s+de\s+projeto|queda\s+de\s+tens[aã]o|bitola|disjuntor)\b',
+    caseSensitive: false,
+  );
+  static final RegExp _searchMarkerRegex = RegExp(
+    r'(resultados?\s+(?:da\s+busca|para)|notas?\s+encontradas?|fontes:|trechos?\s+relevantes?|🔍)',
+    caseSensitive: false,
+  );
+  static final RegExp _emojiStripRegex = RegExp(
+    r'[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}]',
+    unicode: true,
+  );
+
+  /// Regra Anti-Fala Linear (Fase 1.1):
+  /// Separa respostas extensas/estruturadas em [spokenSummary] curto (<= ~195 chars)
+  /// com ponteiro visual e [visualContent] completo para leitura na tela.
+  static SpokenSummaryResult buildSpokenSummary(String rawText) {
+    final trimmed = rawText.trim();
+    if (trimmed.isEmpty) {
+      return const SpokenSummaryResult(
+        spokenSummary: '',
+        visualContent: '',
+        wasCondensed: false,
+      );
+    }
+
+    final lines = trimmed.split(RegExp(r'\r?\n'));
+    var listCount = 0;
+    var pipeLines = 0;
+    var hasTableSeparator = false;
+    var firstStructuredLineIdx = lines.length;
+
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      final t = line.trim();
+      final isList = _listItemRegex.hasMatch(line);
+      final isPipe = t.contains('|') && '|'.allMatches(t).length >= 2;
+      final isSep = _tableSeparatorRegex.hasMatch(t);
+      if (isList) listCount++;
+      if (isPipe) pipeLines++;
+      if (isSep) hasTableSeparator = true;
+      if ((isList || isPipe || isSep) && firstStructuredLineIdx == lines.length) {
+        firstStructuredLineIdx = i;
+      }
+    }
+
+    final hasTable = hasTableSeparator || pipeLines >= 2;
+    final hasExplicitMemorial = RegExp(
+      r'\b(memorial|nbr\s*5410)\b',
+      caseSensitive: false,
+    ).hasMatch(trimmed);
+    final distinctEletricaMatches = _eletricaMarkerRegex
+        .allMatches(trimmed)
+        .map((m) => m.group(0)!.toLowerCase().replaceAll(RegExp(r'\s+'), ' '))
+        .toSet()
+        .length;
+    final isEletrica =
+        (hasExplicitMemorial || distinctEletricaMatches >= 2) &&
+            (listCount >= 3 || hasTable || trimmed.length > 260);
+    final isSearch = _searchMarkerRegex.hasMatch(trimmed) &&
+        (listCount >= 2 || trimmed.length > 240);
+    final hasLongList = listCount >= 3;
+
+    if (!hasTable && !isEletrica && !isSearch && !hasLongList) {
+      return SpokenSummaryResult(
+        spokenSummary: trimmed,
+        visualContent: trimmed,
+        wasCondensed: false,
+        category: 'plain',
+        itemCount: listCount,
+      );
+    }
+
+    final String category;
+    final String pointer;
+    if (hasExplicitMemorial && isEletrica) {
+      category = 'eletrica';
+      pointer = 'Deixei o memorial completo na tela.';
+    } else if (hasTable) {
+      category = 'table';
+      pointer = 'Deixei a tabela organizada na tela.';
+    } else if (isEletrica) {
+      category = 'eletrica';
+      pointer = 'Deixei o memorial completo na tela.';
+    } else if (isSearch) {
+      category = 'search';
+      pointer = 'Deixei os resultados organizados na tela.';
+    } else {
+      category = 'list';
+      pointer = 'Deixei os $listCount itens organizados na tela.';
+    }
+
+    // Extrai introdução anterior ao bloco estruturado, limpa de Markdown e emojis.
+    final introLines = <String>[];
+    for (var i = 0; i < firstStructuredLineIdx && i < lines.length; i++) {
+      var cleanLine = lines[i]
+          .replaceAll(RegExp(r'^\s*#{1,6}\s*'), '')
+          .replaceAll(RegExp(r'(\*\*|__|~~|`)'), '')
+          .replaceAll(_emojiStripRegex, '')
+          .replaceAll(RegExp(r'\s{2,}'), ' ')
+          .trim();
+      if (cleanLine.isEmpty ||
+          cleanLine.startsWith('```') ||
+          RegExp(r'^[-=_:\s]+$').hasMatch(cleanLine)) {
+        continue;
+      }
+      if (cleanLine.endsWith(':')) {
+        cleanLine = '${cleanLine.substring(0, cleanLine.length - 1)}.';
+      } else if (!RegExp(r'[.!?…]$').hasMatch(cleanLine)) {
+        cleanLine = '$cleanLine.';
+      }
+      introLines.add(cleanLine);
+      if (introLines.length >= 2) break;
+    }
+
+    var intro = introLines.join(' ').trim();
+    if (intro.isEmpty) {
+      intro = switch (category) {
+        'eletrica' => 'Memorial elétrico calculado.',
+        'table' => 'Resumo tabular pronto.',
+        'search' => 'Busca no cofre concluída.',
+        _ => 'Lista estruturada pronta.',
+      };
+    }
+
+    final alreadyPointsScreen =
+        RegExp(r'na\s+tela\b', caseSensitive: false).hasMatch(intro);
+    final maxIntroChars = alreadyPointsScreen ? 190 : (190 - pointer.length - 1);
+    if (intro.length > maxIntroChars && maxIntroChars > 24) {
+      final sentenceMatch = RegExp(r'^[^.!?]+[.!?]').firstMatch(intro);
+      if (sentenceMatch != null &&
+          sentenceMatch.group(0)!.length <= maxIntroChars) {
+        intro = sentenceMatch.group(0)!.trim();
+      } else {
+        var cut = intro.substring(0, maxIntroChars - 1);
+        final lastSpace = cut.lastIndexOf(' ');
+        if (lastSpace > 18) cut = cut.substring(0, lastSpace);
+        intro = '${cut.replaceFirst(RegExp(r'[,.;:\s]+$'), '')}.';
+      }
+    }
+
+    final spoken = alreadyPointsScreen ? intro : '$intro $pointer';
+    return SpokenSummaryResult(
+      spokenSummary: spoken.trim(),
+      visualContent: trimmed,
+      wasCondensed: true,
+      category: category,
+      itemCount: listCount,
     );
   }
 }

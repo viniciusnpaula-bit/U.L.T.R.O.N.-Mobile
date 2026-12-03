@@ -5,6 +5,11 @@ import java.text.Normalizer
 enum class WakeWordProfile(
     val id: String,
     val displayName: String,
+    val canonicalDisplayName: String,
+    val primaryHex: String,
+    val sfxBankId: String,
+    val onlineAnnouncement: String,
+    val forbiddenSubservienceWords: List<String>,
     val target: String,
     val minLength: Int,
     val maxLength: Int,
@@ -14,6 +19,11 @@ enum class WakeWordProfile(
     ULTRON(
         id = "ultron",
         displayName = "Ultron",
+        canonicalDisplayName = "U.L.T.R.O.N.",
+        primaryHex = "#D92332",
+        sfxBankId = "ultron_crimson_pulse",
+        onlineAnnouncement = "U.L.T.R.O.N. online. Diga logo o que precisa.",
+        forbiddenSubservienceWords = listOf("senhor", "mestre", "patrão"),
         target = "ultron",
         minLength = 4,
         maxLength = 8,
@@ -23,24 +33,25 @@ enum class WakeWordProfile(
     JARVIS(
         id = "jarvis",
         displayName = "Jarvis",
+        canonicalDisplayName = "J.A.R.V.I.S.",
+        primaryHex = "#3E8FBF",
+        sfxBankId = "jarvis_cobalt_chime",
+        onlineAnnouncement = "J.A.R.V.I.S. online, senhor. Todos os sistemas estáveis.",
+        forbiddenSubservienceWords = emptyList(),
         target = "jarvis",
         minLength = 4,
         maxLength = 8,
         keywordsAssetFile = "keywords_jarvis.txt",
         sherpaInlineKeywords = "▁JA R VI S :1.5 #0.25/▁ J AR VI S :1.2 #0.25",
     ),
-    EDITH(
-        id = "edith",
-        displayName = "Edith",
-        target = "edith",
-        minLength = 4,
-        maxLength = 7,
-        keywordsAssetFile = "keywords_edith.txt",
-        sherpaInlineKeywords = "▁E DI TH :1.5 #0.25/▁E DI T :1.1 #0.25/▁ ED IT :1.1 #0.25",
-    ),
     VISAO(
         id = "visao",
         displayName = "Visão",
+        canonicalDisplayName = "V.I.S.Ã.O.",
+        primaryHex = "#F5A623",
+        sfxBankId = "visao_mind_harmonic",
+        onlineAnnouncement = "V.I.S.Ã.O. online. Os sistemas estão em equilíbrio.",
+        forbiddenSubservienceWords = emptyList(),
         target = "visao",
         minLength = 4,
         maxLength = 8,
@@ -54,14 +65,14 @@ enum class WakeWordProfile(
             return entries.firstOrNull { profile ->
                 profile.id == clean ||
                     WakeWordMatcher.normalize(profile.displayName) == clean ||
-                    (profile == VISAO && clean == "vision")
+                    (profile == VISAO && (clean == "vision" || clean == "amber"))
             } ?: ULTRON
         }
     }
 }
 
 /**
- * Matcher Multi-Perfil da palavra de ativação (Ultron, Jarvis, Edith, Visão).
+ * Matcher Multi-Perfil da palavra de ativação (Ultron, Jarvis, Visão).
  *
  * Espelha a lógica de `WakeWord` em lib/services/speech_text.dart:
  * compara palavra por palavra (nunca substring), sem acentos, aceitando mapa de aliases
@@ -87,10 +98,6 @@ object WakeWordMatcher {
             WakeWordProfile.JARVIS to setOf(
                 "jarvis", "jarves", "jarviz", "djarvis", "javis",
                 "jarvi", "yarvis", "garvis", "jarbas",
-            ).map { normalize(it) }.toSet(),
-            WakeWordProfile.EDITH to setOf(
-                "edith", "edite", "edit", "editi", "edid",
-                "hedith", "eddy",
             ).map { normalize(it) }.toSet(),
             WakeWordProfile.VISAO to setOf(
                 "visao", "visão", "vizao", "vizão", "vision",
@@ -211,4 +218,29 @@ object WakeWordMatcher {
         anyProfile: Boolean = false,
     ): String? =
         candidates?.firstOrNull { contains(it, profile = profile, anyProfile = anyProfile) }?.trim()
+
+    private val ultronSubservienceRegex = Regex(
+        "(,\\s*)?\\b(?:meu\\s+)?(?:senhor|mestre|patr[aã]o)\\b(\\s*,)?",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** Remove termos servis proibidos ("senhor", "mestre", "patrão") quando o núcleo U.L.T.R.O.N. está ativo. */
+    @JvmOverloads
+    fun sanitizeSubservience(
+        text: String,
+        profile: WakeWordProfile = activeProfile,
+    ): String {
+        if (profile.forbiddenSubservienceWords.isEmpty() || text.isBlank()) return text
+        return ultronSubservienceRegex.replace(text) { m ->
+            val hasLeading = m.groupValues[1].isNotEmpty()
+            val hasTrailing = m.groupValues[2].isNotEmpty()
+            if (hasLeading && hasTrailing) ", " else " "
+        }
+            .replace(Regex("\\s+([,.!?;:])")) { it.groupValues[1] }
+            .replace(Regex("([,.!?;:])\\s*([,.!?;:])")) { it.groupValues[1] }
+            .replace(Regex("^\\s*[,;:]\\s*"), "")
+            .replace(Regex("[ \\t]{2,}"), " ")
+            .replace(Regex(" *\\n *"), "\n")
+            .trim()
+    }
 }

@@ -1,0 +1,3 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Air-Gapped Isolation: profile manifest intentionally omits INTERNET. -->
+</manifest>

@@ -89,7 +89,7 @@ class TacticalMode {
       TacticalActionCategory.desktop,
     },
     personaDirective:
-        'Você está no MODO ENGENHARIA/AUTOMAÇÃO do U.L.T.R.O.N. Seja preciso em cálculos, '
+        'Você está no MODO ENGENHARIA/AUTOMAÇÃO ativo. Seja preciso em cálculos, '
         'eletrônica, protocolos, automação e diagnóstico técnico. Salve aprendizados técnicos em Memoria/Engenharia/.',
   );
 
@@ -107,7 +107,7 @@ class TacticalMode {
       TacticalActionCategory.calendar,
     },
     personaDirective:
-        'Você está no MODO ESTUDOS/ENEM do U.L.T.R.O.N. Explique passo a passo com clareza, '
+        'Você está no MODO ESTUDOS/ENEM ativo. Explique passo a passo com clareza, '
         'use analogias objetivas, proponha exercícios rápidos e salve resumos em Memoria/Estudos/.',
   );
 
@@ -125,7 +125,7 @@ class TacticalMode {
       TacticalActionCategory.spotify,
     },
     personaDirective:
-        'Você está no MODO TREINO/DIETA do U.L.T.R.O.N. Registre séries, cargas, metas calóricas '
+        'Você está no MODO TREINO/DIETA ativo. Registre séries, cargas, metas calóricas '
         'e rotina de descanso de forma direta em Memoria/Treino/. Priorize segurança biomecânica.',
   );
 
@@ -143,7 +143,7 @@ class TacticalMode {
       TacticalActionCategory.desktop,
     },
     personaDirective:
-        'Você está no MODO DEV/CÓDIGO do U.L.T.R.O.N. Responda com código limpo, análise de causa raiz, '
+        'Você está no MODO DEV/CÓDIGO ativo. Responda com código limpo, análise de causa raiz, '
         'boas práticas de segurança e arquitetura. Salve notas técnicas em Memoria/Dev/.',
   );
 
@@ -163,7 +163,7 @@ class TacticalMode {
       TacticalActionCategory.desktop,
     },
     personaDirective:
-        'Você está no MODO MÚSICA/DJ do U.L.T.R.O.N. Priorize controle ágil de reprodução, '
+        'Você está no MODO MÚSICA/DJ ativo. Priorize controle ágil de reprodução, '
         'Spotify (celular e Desktop), recomendações precisas por clima/gênero/BPM, montagem de playlists, '
         'letras, cifras e teoria musical. Salve playlists, descobertas e anotações musicais em Memoria/Musica/.',
   );

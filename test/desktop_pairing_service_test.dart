@@ -1,11 +1,35 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:local_auth/local_auth.dart';
+import 'package:ultron_mobile/bridge/bridge_ws_client.dart';
+import 'package:ultron_mobile/core/security/action_gate.dart';
+import 'package:ultron_mobile/core/security/auth_gate.dart';
+import 'package:ultron_mobile/services/desktop_command_listener.dart';
 import 'package:ultron_mobile/services/desktop_pairing_service.dart';
+import 'package:ultron_mobile/services/device_control_service.dart';
+import 'package:ultron_mobile/services/synthesis_protocol_service.dart';
 import 'package:ultron_mobile/ui/widgets/action_confirmation_dialog.dart';
+
+class _FakeBiometricLocalAuth extends LocalAuthentication {
+  @override
+  Future<bool> isDeviceSupported() async => true;
+
+  @override
+  Future<bool> get canCheckBiometrics async => true;
+
+  @override
+  Future<bool> authenticate({
+    required String localizedReason,
+    Iterable<Object> authMessages = const [],
+    AuthenticationOptions options = const AuthenticationOptions(),
+  }) async =>
+      true;
+}
 
 class _InMemorySecureStorage extends FlutterSecureStorage {
   final Map<String, String> data = <String, String>{};
@@ -473,5 +497,302 @@ void main() {
         DesktopPairingService.parsePcCommandInput('/pc skill deploy | prod');
     expect(skillWithArgs?.command, 'PC_RUN_SKILL');
     expect(skillWithArgs?.args, {'skill': 'deploy', 'args': 'prod'});
+  });
+
+  test('parsePairingUri supports JSON QR payloads and checkConnection detects unpaired/online',
+      () async {
+    final jsonParsed = DesktopPairingService.parsePairingUri(
+      jsonEncode({
+        'url': 'http://192.168.1.50:8765',
+        'device': 'galaxy-a34',
+        'secret': 'super-secret-shared-key-32-chars',
+      }),
+    );
+    expect(jsonParsed.config.baseUrl, 'http://192.168.1.50:8765');
+    expect(jsonParsed.config.deviceId, 'galaxy-a34');
+
+    final storage = _InMemorySecureStorage();
+    final pairing = DesktopPairingService(storage: storage);
+    final unpaired = await pairing.checkConnection();
+    expect(unpaired.state, DesktopConnectionState.unpaired);
+    expect(unpaired.isPaired, isFalse);
+    expect(unpaired.isOnline, isFalse);
+
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(server.close);
+    server.listen((req) async {
+      req.response.statusCode = 200;
+      req.response.write(jsonEncode({'ok': true, 'pong': true}));
+      await req.response.close();
+    });
+
+    await pairing.savePairing(
+      DesktopPairingConfig(
+        baseUrl: 'http://127.0.0.1:${server.port}',
+        deviceId: 'galaxy-a34',
+        sharedSecret: 'super-secret-shared-key-32-chars',
+      ),
+    );
+    final online = await pairing.checkConnection();
+    expect(online.state, DesktopConnectionState.online);
+    expect(online.isPaired, isTrue);
+    expect(online.isOnline, isTrue);
+  });
+
+  group('BridgeWsClient — LAN 400ms priority -> Tailscale & Contract 3 RPC', () {
+    test('falls back from LAN (400ms timeout) to Tailscale *.ts.net / 100.64.0.0/10 WebSocket',
+        () async {
+      expect(DesktopPairingService.isTailscaleHost('pc.tailnet.ts.net'), isTrue);
+      expect(DesktopPairingService.isTailscaleHost('100.90.12.4'), isTrue);
+      expect(DesktopPairingService.isTailscaleHost('192.168.1.50'), isFalse);
+
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.transform(WebSocketTransformer()).listen((ws) {
+        ws.listen((_) {});
+      });
+
+      final attempts = <Uri>[];
+      final timeouts = <Duration>[];
+      final storage = _InMemorySecureStorage();
+      final pairing = DesktopPairingService(storage: storage);
+      const config = DesktopPairingConfig(
+        baseUrl: 'http://192.168.1.50:8765',
+        tailscaleUrl: 'https://desktop.tailnet.ts.net:8765',
+        deviceId: 'galaxy-a34',
+        sharedSecret: 'super-secret-shared-key-32-chars',
+      );
+      expect(config.endpointCandidates, [
+        'http://192.168.1.50:8765',
+        'https://desktop.tailnet.ts.net:8765',
+      ]);
+
+      final client = BridgeWsClient(
+        pairingService: pairing,
+        connector: (uri, headers, timeout) async {
+          attempts.add(uri);
+          timeouts.add(timeout);
+          if (uri.host == '192.168.1.50') {
+            throw TimeoutException('LAN timeout 400ms');
+          }
+          // Redirect Tailscale test host to local loopback WS server
+          return WebSocket.connect('ws://127.0.0.1:${server.port}/ws/mobile/bridge');
+        },
+      );
+      addTearDown(() => client.disconnect());
+
+      final connectedUri = await client.connect(configOverride: config);
+      expect(connectedUri?.host, 'desktop.tailnet.ts.net');
+      expect(connectedUri?.path, '/ws/mobile/bridge');
+      expect(attempts.length, 2);
+      expect(timeouts.first, const Duration(milliseconds: 400));
+      expect(client.isConnected, isTrue);
+    });
+
+    test('handles unlocks_sync OR-merge, telemetry_subscribe auto-unsubscribe, md_delta_sync conflicts & vault isolation',
+        () async {
+      final tempVault =
+          await Directory.systemTemp.createTemp('ultron_md_delta_test_');
+      addTearDown(() async {
+        if (await tempVault.exists()) {
+          await tempVault.delete(recursive: true);
+        }
+      });
+      final noteFile = File('${tempVault.path}/Notas/Plano.md');
+      await noteFile.parent.create(recursive: true);
+      await noteFile.writeAsString('# Plano Local\nVersão do celular.');
+
+      var currentNow = DateTime.fromMillisecondsSinceEpoch(1700000000000);
+      var nonceCounter = 0;
+      String nextNonce() =>
+          (nonceCounter++).toRadixString(16).padLeft(32, 'a');
+
+      const cfg = DesktopPairingConfig(
+        baseUrl: 'http://127.0.0.1:8765',
+        deviceId: 'galaxy-a34',
+        sharedSecret: 'super-secret-shared-key-32-chars',
+      );
+      var localUnlocks = const SynthesisUnlocksState(
+        activeProfile: 'jarvis',
+        jarvisUnlocked: true,
+        visaoUnlocked: false,
+        lastSyncTimestamp: 1000,
+      );
+
+      final auth = AuthGate(auth: _FakeBiometricLocalAuth());
+      await auth.authenticateBiometric();
+      final listener = DesktopCommandListener(
+        pairingService: DesktopPairingService(storage: _InMemorySecureStorage()),
+        deviceService: DeviceControlService(),
+        authGate: auth,
+        actionGate: const ActionGate(),
+      );
+
+      final client = listener.createBridgeWsClient(
+        onMergeUnlocks: (remote) async {
+          localUnlocks = localUnlocks.mergeWithRemote(remote.toJson());
+          return localUnlocks;
+        },
+        obsidianVaultRootProvider: () async => tempVault,
+      );
+
+      final wsClient = BridgeWsClient(
+        pairingService: DesktopPairingService(storage: _InMemorySecureStorage()),
+        now: () => currentNow,
+        nonceGenerator: nextNonce,
+        onUnlocksSync: (remote) async {
+          localUnlocks = localUnlocks.mergeWithRemote(remote.toJson());
+          return localUnlocks;
+        },
+        obsidianVaultRootProvider: () async => tempVault,
+        onRemoteAction: (cmdId, cmd, args) async {
+          final res = await listener.executeVerifiedCommand(
+            commandId: cmdId,
+            command: cmd,
+            args: args,
+          );
+          return <String, dynamic>{
+            'command_id': res.commandId,
+            'command': res.command,
+            'ok': res.ok,
+            'status': res.status,
+            'message': res.message,
+          };
+        },
+        onTelemetrySampleRequested: (subId) async => <String, dynamic>{
+          'subscriptionId': subId,
+          'sampledAtMs': currentNow.millisecondsSinceEpoch,
+          'batteryLevel': 88,
+          'isCharging': false,
+          'ramUsedMb': 3200,
+          'ramTotalMb': 8192,
+          'ramFreeMb': 4992,
+          'wifiConnected': true,
+          'cellularConnected': false,
+          'activeProfile': 'jarvis',
+          'discreetMode': false,
+        },
+      );
+      expect(client, isNotNull);
+
+      // 1. unlocks_sync OR-merge (never revokes jarvis)
+      final unlocksReq = wsClient.buildEnvelope(
+        type: 'request',
+        id: 'req_unlocks_01',
+        method: 'unlocks_sync',
+        config: cfg,
+        payload: {
+          'state': {
+            'activeProfile': 'ultron',
+            'unlocks': {'jarvis': false, 'visao': false},
+            'lastSyncTimestamp': 2000,
+          },
+        },
+      );
+      final unlocksResp = await wsClient.handleIncomingText(
+        jsonEncode(unlocksReq),
+        configOverride: cfg,
+      );
+      expect(unlocksResp?['ok'], isTrue);
+      expect(
+        ((unlocksResp?['payload'] as Map)['state'] as Map)['unlocks']['jarvis'],
+        isTrue,
+      );
+
+      // 2. Replay protection rejects reused nonce
+      final replayResp = await wsClient.handleIncomingText(
+        jsonEncode(unlocksReq),
+        configOverride: cfg,
+      );
+      expect(replayResp, isNull);
+
+      // 3. telemetry_subscribe on-demand & unsubscribe
+      final subReq = wsClient.buildEnvelope(
+        type: 'request',
+        id: 'req_tele_01',
+        method: 'telemetry_subscribe',
+        config: cfg,
+        payload: {'action': 'subscribe', 'subscriptionId': 'tab_1', 'intervalMs': 1000},
+      );
+      final subResp = await wsClient.handleIncomingText(
+        jsonEncode(subReq),
+        configOverride: cfg,
+      );
+      expect((subResp?['payload'] as Map)['subscribed'], isTrue);
+      expect(wsClient.isTelemetrySubscribed, isTrue);
+
+      final unsubReq = wsClient.buildEnvelope(
+        type: 'request',
+        id: 'req_tele_02',
+        method: 'telemetry_subscribe',
+        config: cfg,
+        payload: {'action': 'unsubscribe', 'subscriptionId': 'tab_1'},
+      );
+      await wsClient.handleIncomingText(
+        jsonEncode(unsubReq),
+        configOverride: cfg,
+      );
+      expect(wsClient.isTelemetrySubscribed, isFalse);
+
+      // 4. md_delta_sync conflict rule: keep_both_with_device_suffix
+      const incomingText = '# Plano Desktop\nVersão divergente do PC.';
+      final pushReq = wsClient.buildEnvelope(
+        type: 'request',
+        id: 'req_md_push_01',
+        method: 'md_delta_sync',
+        config: cfg,
+        payload: {
+          'phase': 'push',
+          'deviceSuffix': 'desktop-pc',
+          'deltas': [
+            {
+              'relativePath': 'Notas/Plano.md',
+              'sha256': MdDeltaSyncEngine.sha256OfString(incomingText),
+              'baseSha256': null,
+              'modifiedAtMs': currentNow.millisecondsSinceEpoch,
+              'contentUtf8': incomingText,
+            },
+          ],
+        },
+      );
+      final pushResp = await wsClient.handleIncomingText(
+        jsonEncode(pushReq),
+        configOverride: cfg,
+      );
+      expect(pushResp?['ok'], isTrue);
+      final conflicts =
+          (pushResp?['payload'] as Map)['conflictsResolved'] as List;
+      expect(conflicts.length, 1);
+      final conflictPath =
+          (conflicts.first as Map)['preservedConflictPath'] as String;
+      expect(conflictPath, contains('.conflict-desktop-pc-'));
+      expect(await noteFile.readAsString(), contains('Versão do celular'));
+      expect(
+        await File('${tempVault.path}/$conflictPath').readAsString(),
+        incomingText,
+      );
+
+      // 5. md_delta_sync rejects plugins/ultron-vault
+      final vaultBlockedReq = wsClient.buildEnvelope(
+        type: 'request',
+        id: 'req_md_vault_01',
+        method: 'md_delta_sync',
+        config: cfg,
+        payload: {
+          'phase': 'fetch',
+          'deviceSuffix': 'desktop-pc',
+          'requestedPaths': ['plugins/ultron-vault/secret.md'],
+        },
+      );
+      final vaultBlockedResp = await wsClient.handleIncomingText(
+        jsonEncode(vaultBlockedReq),
+        configOverride: cfg,
+      );
+      expect(vaultBlockedResp?['type'], 'error');
+      expect(
+        (vaultBlockedResp?['error'] as Map)['code'],
+        'vault_isolation_violation',
+      );
+    });
   });
 }

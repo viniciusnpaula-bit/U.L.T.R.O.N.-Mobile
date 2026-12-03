@@ -34,9 +34,10 @@ class BootReceiver : BroadcastReceiver() {
         if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) {
             return
         }
-        // Sempre restaura alarmes persistidos de lembretes (incluindo vencimentos de garantia
-        // de longo prazo), independentemente de o sentinela de voz estar ativado.
+        // Sempre restaura alarmes persistidos de lembretes e ações/fluxos agendados,
+        // independentemente de o sentinela de voz estar ativado.
         ReminderAlarmReceiver.reschedulePersistedReminders(context)
+        WorkflowAlarmReceiver.reschedulePersistedWorkflows(context)
 
         if (action != Intent.ACTION_BOOT_COMPLETED) return
         val prefs = context.getSharedPreferences(UltronAudioService.PREFS_NAME, Context.MODE_PRIVATE)

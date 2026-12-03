@@ -37,7 +37,9 @@ enum UltronCommand {
   research,
   opengym,
   island,
+  plugins,
   dj,
+  call,
 }
 
 class CommandResult {
@@ -150,6 +152,9 @@ class SlashCommandParser {
     '/fluxos': UltronCommand.flow,
     '/flow': UltronCommand.flow,
     '/flows': UltronCommand.flow,
+    '/agendar': UltronCommand.flow,
+    '/agendamento': UltronCommand.flow,
+    '/agendamentos': UltronCommand.flow,
     '/spotify': UltronCommand.spotify,
     '/spotify_buscar': UltronCommand.spotify,
     '/spotify_estado': UltronCommand.spotify,
@@ -183,10 +188,18 @@ class SlashCommandParser {
     '/island': UltronCommand.island,
     '/cutout': UltronCommand.island,
     '/ilha_dinamica': UltronCommand.island,
+    '/plugins': UltronCommand.plugins,
+    '/plugin': UltronCommand.plugins,
+    '/extensoes': UltronCommand.plugins,
     '/dj': UltronCommand.dj,
     '/curador': UltronCommand.dj,
     '/bpm': UltronCommand.dj,
     '/setlist': UltronCommand.dj,
+    '/ligar': UltronCommand.call,
+    '/call': UltronCommand.call,
+    '/telefonar': UltronCommand.call,
+    '/ligar_whatsapp': UltronCommand.call,
+    '/chamar': UltronCommand.call,
   };
 
   static CommandResult? parse(String input) {
@@ -257,6 +270,10 @@ class SlashCommandParser {
       '/etl' || '/lote_documentos' => CommandResult(
           command,
           rawArg.isEmpty ? 'lote' : 'lote $rawArg',
+        ),
+      '/ligar_whatsapp' => CommandResult(
+          command,
+          rawArg.isEmpty ? 'whatsapp' : 'whatsapp $rawArg',
         ),
       _ => CommandResult(command, rawArg),
     };
@@ -440,9 +457,9 @@ class SlashCommandParser {
         {
           'command':
               '/fluxo [listar|criar <nome>|<passos>|[horario]|rodar <nome>|agendar <nome>|<horario>|excluir <nome>]',
-          'aliases': '/fluxos, /flow',
+          'aliases': '/fluxos, /flow, /agendar, /agendamentos',
           'description':
-              'Gerencia fluxos dinâmicos encadeando ações/skills com agendamento nativo e AuthGate.',
+              'Gerencia ações agendadas e fluxos dinâmicos com execução em 2º plano via AlarmManager e AuthGate.',
         },
         {
           'command':
@@ -485,16 +502,28 @@ class SlashCommandParser {
               'Importa relatórios PDF ou backups JSON/CSV offline do app openGym para o Obsidian (Modo Treino) com PRs, volume e peso corporal.',
         },
         {
-          'command': '/ilha [on|off|configurar|reset|status]',
+          'command': '/ilha [on|off|configurar|video <on|off>|reset|status]',
           'aliases': '/island, /cutout, /ilha_dinamica',
           'description':
-              'Ativa, desativa ou abre o posicionamento interativo da Ilha Dinâmica (topo, em pé nas laterais ou livre).',
+              'Ativa, desativa, posiciona ou configura a proteção em vídeos/tela cheia da Ilha Dinâmica.',
+        },
+        {
+          'command': '/plugins',
+          'aliases': '/plugin, /extensoes',
+          'description':
+              'Abre o gerenciador de plugins modulares (incluindo ULTRON Dynamic islands APK com verificação SHA-256).',
         },
         {
           'command': '/dj [humor/bpm|transicao <chave>|players|salvar <pedido>|pc <app>]',
           'aliases': '/curador, /bpm, /setlist',
           'description':
               'Curadoria criativa por humor, BPM, contexto e Roda de Camelot, com integração multi-player e controladores DJ.',
+        },
+        {
+          'command': '/ligar <contato|número> [whatsapp|video]',
+          'aliases': '/call, /telefonar, /ligar_whatsapp, /chamar',
+          'description':
+              'Inicia ligação telefônica ou chamada no WhatsApp (voz/vídeo) com confirmação obrigatória no ActionGate.',
         },
       ];
 }

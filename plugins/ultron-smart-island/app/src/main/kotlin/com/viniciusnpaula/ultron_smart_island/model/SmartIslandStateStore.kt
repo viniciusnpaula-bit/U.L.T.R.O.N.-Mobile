@@ -85,6 +85,8 @@ data class IslandSnapshot(
     val activeNotifications: List<NotificationActivity> = emptyList(),
     val activeNotificationIndex: Int = 0,
     val charging: ChargingTelemetry? = null,
+    val audioLevel: Float = 0f,
+    val suppressHeadsUp: Boolean = false,
 )
 
 object SmartIslandStateStore {
@@ -258,6 +260,19 @@ object SmartIslandStateStore {
     @Synchronized
     fun updateCharging(telemetry: ChargingTelemetry?) {
         publish(currentSnapshot.copy(charging = telemetry))
+    }
+
+    @Synchronized
+    fun updateAudioLevel(level: Float) {
+        val clamped = level.coerceIn(0f, 1f)
+        if (kotlin.math.abs(currentSnapshot.audioLevel - clamped) < 0.01f) return
+        publish(currentSnapshot.copy(audioLevel = clamped))
+    }
+
+    @Synchronized
+    fun updateHeadsUpSuppression(suppressed: Boolean) {
+        if (currentSnapshot.suppressHeadsUp == suppressed) return
+        publish(currentSnapshot.copy(suppressHeadsUp = suppressed))
     }
 
     @Synchronized

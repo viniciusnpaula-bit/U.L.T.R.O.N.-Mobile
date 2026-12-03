@@ -168,6 +168,56 @@ class ShizukuPermissionHelper(
         }
     }
 
+    fun setHeadsUpSuppressed(
+        suppressed: Boolean,
+        onComplete: ((Boolean, String) -> Unit)? = null,
+    ) {
+        if (inspectStatus() != ShizukuStatus.READY) {
+            onComplete?.invoke(false, "Shizuku não está pronto.")
+            return
+        }
+        val args = Shizuku.UserServiceArgs(
+            ComponentName(context, ShizukuPermissionUserService::class.java),
+        )
+            .daemon(false)
+            .processNameSuffix("shizuku_perms")
+            .debuggable(BuildConfig.DEBUG)
+            .version(BuildConfig.VERSION_CODE)
+
+        lateinit var connection: ServiceConnection
+        connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                if (binder == null || !binder.isBinderAlive) {
+                    mainHandler.post { onComplete?.invoke(false, "Binder indisponível.") }
+                    return
+                }
+                val service = IShizukuPermissionService.Stub.asInterface(binder)
+                executor.execute {
+                    val resultText = try {
+                        service.setHeadsUpEnabled(!suppressed) ?: ""
+                    } catch (t: Throwable) {
+                        "EXEC_ERR=${t.message}"
+                    } finally {
+                        try {
+                            Shizuku.unbindUserService(args, connection, true)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    val ok = resultText.contains("=OK", ignoreCase = true)
+                    mainHandler.post { onComplete?.invoke(ok, resultText) }
+                }
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) {}
+        }
+
+        try {
+            Shizuku.bindUserService(args, connection)
+        } catch (t: Throwable) {
+            onComplete?.invoke(false, t.message ?: "Erro ao conectar Shizuku")
+        }
+    }
+
     private fun isShizukuInstalled(): Boolean {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

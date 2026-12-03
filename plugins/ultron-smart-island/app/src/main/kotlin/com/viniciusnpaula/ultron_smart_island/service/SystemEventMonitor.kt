@@ -21,10 +21,9 @@ class SystemEventMonitor(private val context: Context) {
         fun resolvePersonaColorHex(persona: String?): String {
             val clean = persona?.trim()?.uppercase().orEmpty()
             return when {
-                clean.contains("JARVIS") -> "#38BDF8"
-                clean.contains("VISAO") || clean.contains("VISÃO") -> "#F59E0B"
-                clean.contains("EDITH") -> "#22C55E"
-                else -> "#F10D28"
+                clean.contains("JARVIS") -> "#3E8FBF"
+                clean.contains("VISAO") || clean.contains("VISÃO") -> "#F5A623"
+                else -> "#D92332"
             }
         }
 

@@ -40,19 +40,6 @@
       "defaultStyle": "calmo",
       "promptDirective": "Identidade ativa: VISÃO. Tom calmo, empático, lógico e equilibrado.",
       "geometry": "mind_stone_crystal_helices"
-    },
-    "edith": {
-      "id": "edith",
-      "displayName": "E.D.I.T.H.",
-      "tagline": "Ágil, técnica e focada em execução",
-      "themeName": "Verde-Água",
-      "accentColor": "#14B8A6",
-      "accentDark": "#082825",
-      "accentBorder": "#11524B",
-      "highlightColor": "#7AFFEA",
-      "defaultStyle": "tecnico",
-      "promptDirective": "Identidade ativa: E.D.I.T.H. Tom ágil, claro, orientado a diagnóstico rápido e execução prática.",
-      "geometry": "stella_octangula_tactical_drones"
     }
   }
 }

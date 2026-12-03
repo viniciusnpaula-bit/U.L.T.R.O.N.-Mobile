@@ -164,6 +164,17 @@ class SmartIslandNotificationService : NotificationListenerService() {
                 timestampMs = postTime,
             ),
         )
+
+        val shouldSuppressHeadsUp = currentCfg.privacyAndVisibility.suppressNativeHeadsUp ||
+            SmartIslandStateStore.currentSnapshot.suppressHeadsUp
+        val isCallOrAlarm = notification.category == Notification.CATEGORY_CALL ||
+            notification.category == Notification.CATEGORY_ALARM
+        if (shouldSuppressHeadsUp && !isCallOrAlarm) {
+            try {
+                setNotificationsShown(arrayOf(notifKey))
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {

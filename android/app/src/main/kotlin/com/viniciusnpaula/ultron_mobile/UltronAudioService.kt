@@ -94,6 +94,29 @@ class UltronAudioService : Service() {
             }
         }
 
+        fun cancelActiveVoiceTurn() {
+            BackgroundVoiceResponder.cancelActiveTurn()
+        }
+
+        fun toggleSentinelPause(context: Context): Boolean {
+            val nextPaused = !userPaused
+            if (!isRunning) {
+                userPaused = nextPaused
+                if (nextPaused) captureHealthy = false
+                return nextPaused
+            }
+            val intent = Intent(context, UltronAudioService::class.java).apply {
+                action = ACTION_TOGGLE_PAUSE
+            }
+            try {
+                context.startService(intent)
+            } catch (_: Exception) {
+                userPaused = nextPaused
+                if (nextPaused) captureHealthy = false
+            }
+            return nextPaused
+        }
+
         /**
          * Troca o perfil de wake-word ativo em memória e solicita hot-swap do stream
          * KWS sem reiniciar o serviço em segundo plano quando já estiver rodando.
@@ -109,6 +132,7 @@ class UltronAudioService : Service() {
                 .apply()
             val changed = currentWakeProfile != resolved
             currentWakeProfile = resolved
+            SfxSoundPoolChannel.setSfxBank(resolved.sfxBankId)
             if (changed && isRunning) {
                 pendingKeywordHotSwap.set(true)
             }
@@ -124,6 +148,7 @@ class UltronAudioService : Service() {
                 BackgroundVoiceConfigStore.loadWakeWordProfile(context)
             }
             currentWakeProfile = resolved
+            SfxSoundPoolChannel.setSfxBank(resolved.sfxBankId)
             return resolved
         }
 
@@ -269,6 +294,7 @@ class UltronAudioService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        SmartIslandCoreBridge.init(applicationContext)
         loadStoredWakeProfile(this)
         createNotificationChannels()
         val pm = getSystemService(POWER_SERVICE) as PowerManager
@@ -394,8 +420,6 @@ class UltronAudioService : Service() {
         } catch (e: Exception) {
             Stats.lastError = "startForeground recusado: ${e.javaClass.simpleName}"
             wakeLogW("startForeground recusado pelo sistema: ${e.javaClass.simpleName}")
-            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit().putBoolean(PREF_ENABLED, false).apply()
             stopSelf()
             return START_NOT_STICKY
         }
@@ -455,11 +479,16 @@ class UltronAudioService : Service() {
                         Stats.lastError = "${e.javaClass.simpleName}: ${e.message}"
                         Stats.kwsErrors++
                         Stats.captureRestarts++
-                        if (++consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+                        val stillHasMicPerm = ContextCompat.checkSelfPermission(
+                            this,
+                            Manifest.permission.RECORD_AUDIO
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (!stillHasMicPerm) {
                             giveUpAfterPersistentFailure()
                             break
                         }
-                        updateNotification("Reconectando microfone/KWS… (${consecutiveFailures}/$MAX_CONSECUTIVE_FAILURES)")
+                        val nextAttempt = (++consecutiveFailures).coerceAtMost(MAX_CONSECUTIVE_FAILURES)
+                        updateNotification("Reconectando microfone/KWS… ($nextAttempt/$MAX_CONSECUTIVE_FAILURES)")
                         Thread.sleep(backoffMs)
                         backoffMs = (backoffMs * 2).coerceAtMost(MAX_RESTART_BACKOFF_MS)
                     }
@@ -488,7 +517,7 @@ class UltronAudioService : Service() {
             manager?.notify(
                 WAKE_NOTIFICATION_ID,
                 NotificationCompat.Builder(this, WAKE_CHANNEL_ID)
-                    .setContentTitle("U.L.T.R.O.N. sem detecção de ativação")
+                    .setContentTitle("${currentWakeProfile.canonicalDisplayName} sem detecção de ativação")
                     .setContentText(message.take(180))
                     .setSmallIcon(android.R.drawable.ic_dialog_alert)
                     .setAutoCancel(true)
@@ -512,7 +541,7 @@ class UltronAudioService : Service() {
             nm?.notify(
                 WAKE_NOTIFICATION_ID,
                 NotificationCompat.Builder(this, WAKE_CHANNEL_ID)
-                    .setContentTitle("U.L.T.R.O.N. parou de escutar")
+                    .setContentTitle("${currentWakeProfile.canonicalDisplayName} parou de escutar")
                     .setContentText("Não foi possível acessar o microfone. Toque para reativar.")
                     .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                     .setAutoCancel(true)
@@ -849,7 +878,12 @@ class UltronAudioService : Service() {
                     captureHealthy = false
                     if (++silentFrames >= SILENT_FRAMES_BEFORE_RESTART) {
                         Stats.micSilencedEvents++
-                        throw IllegalStateException("Microfone sem amostras não nulas por 30 s")
+                        silentFrames = 0
+                        releaseRecorder(recorder)
+                        recorder = null
+                        updateNotification("Microfone ocupado por outro app — aguardando liberar")
+                        Thread.sleep(5_000L)
+                        continue
                     }
                 }
 
@@ -883,7 +917,7 @@ class UltronAudioService : Service() {
                     Stats.lastPhrase = detectedKeyword
                     wakeHandoffUntilMs = System.currentTimeMillis() + WAKE_HANDOFF_GUARD_MS
                     val activeLabel = currentWakeProfile.displayName
-                    if (MainActivity.isActivityResumed) {
+                    if (MainActivity.isActivityResumed && !FloatingOrbService.isSessionLocked) {
                         updateNotification("Palavra \"$activeLabel\" detectada — aguardando comando")
                         onWakeConfirmed(activeLabel)
                     } else {
@@ -909,7 +943,7 @@ class UltronAudioService : Service() {
         } catch (_: Throwable) {
             null
         }
-        DynamicIslandService.updateState("listening", "Ouvindo...", "Comando por voz")
+        DynamicIslandService.updateState("listening", "Ouvindo...", "Toque ou arraste para parar")
         try {
             BackgroundVoiceResponder.runBackgroundTurn(
                 context = this,
@@ -929,9 +963,11 @@ class UltronAudioService : Service() {
                     showBackgroundReplyNotification(heard, reply)
                 },
             )
-            // Aguarda dissipação de eco após responder antes de reabrir o KWS.
-            wakeHandoffUntilMs = System.currentTimeMillis() + POST_SPEECH_ECHO_GUARD_MS
-            Thread.sleep(POST_SPEECH_ECHO_GUARD_MS)
+            if (!BackgroundVoiceResponder.wasCancelled()) {
+                // Aguarda dissipação de eco após responder antes de reabrir o KWS.
+                wakeHandoffUntilMs = System.currentTimeMillis() + POST_SPEECH_ECHO_GUARD_MS
+                Thread.sleep(POST_SPEECH_ECHO_GUARD_MS)
+            }
         } catch (_: InterruptedException) {
         } catch (e: Exception) {
             Stats.lastError = "bg voice: ${e.message}"
@@ -942,7 +978,9 @@ class UltronAudioService : Service() {
                 }
             } catch (_: Throwable) {
             }
-            DynamicIslandService.updateState("idle")
+            if (DynamicIslandService.currentMode != IslandMode.DONE) {
+                DynamicIslandService.updateState("idle")
+            }
             if (workerActive.get() && !userPaused) {
                 updateNotification("sherpa-onnx KWS carregado — diga \"${currentWakeProfile.displayName}\"")
             }
@@ -979,6 +1017,7 @@ class UltronAudioService : Service() {
      */
     private fun onWakeConfirmed(phrase: String) {
         wakeHandoffUntilMs = System.currentTimeMillis() + WAKE_HANDOFF_GUARD_MS
+        DynamicIslandService.performHaptic(this, IslandHapticKind.WAKE)
         DynamicIslandService.updateState("listening", "Ouvindo...", "Palavra \"$phrase\" detectada")
         MainActivity.notifyWakeWord(phrase)
         if (!MainActivity.isActivityResumed) {
@@ -999,7 +1038,7 @@ class UltronAudioService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val builder = NotificationCompat.Builder(this, WAKE_CHANNEL_ID)
-                .setContentTitle("U.L.T.R.O.N. ouviu você")
+                .setContentTitle("${currentWakeProfile.canonicalDisplayName} ouviu você")
                 .setContentText("Toque para falar o comando")
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -1093,7 +1132,7 @@ class UltronAudioService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("U.L.T.R.O.N. Sentinela de Voz")
+            .setContentTitle("${currentWakeProfile.canonicalDisplayName} Sentinela de Voz")
             .setContentText(subtitle)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setPriority(NotificationCompat.PRIORITY_LOW)

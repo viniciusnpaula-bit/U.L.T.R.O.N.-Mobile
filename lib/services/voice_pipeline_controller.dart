@@ -40,11 +40,6 @@ class BargeInMatcher {
     'ok jarvis',
     'oi jarvis',
     'jarves',
-    'edith',
-    'ei edith',
-    'ok edith',
-    'oi edith',
-    'edite',
     'visao',
     'ei visao',
     'ok visao',
@@ -78,11 +73,6 @@ class BargeInMatcher {
     'oi jarvis',
     'jarvis',
     'jarves',
-    'ei edith',
-    'ok edith',
-    'oi edith',
-    'edith',
-    'edite',
     'ei visao',
     'ok visao',
     'oi visao',
@@ -154,6 +144,8 @@ class VoicePipelineController extends ChangeNotifier {
     Future<bool> Function(VoiceShortcut shortcut)? onConfirmShortcut,
     FutureOr<void> Function(VoiceShortcut shortcut)? onExecuteShortcut,
     FutureOr<void> Function(String transcript)? onTranscript,
+    FutureOr<void> Function()? onWakeWordConfirmed,
+    FutureOr<void> Function()? onSpeechEndDetected,
     ValueChanged<double>? onRmsChanged,
     DateTime Function()? now,
     this.sampleRate = 16000,
@@ -171,6 +163,8 @@ class VoicePipelineController extends ChangeNotifier {
         _onConfirmShortcut = onConfirmShortcut,
         _onExecuteShortcut = onExecuteShortcut,
         _onTranscript = onTranscript,
+        _onWakeWordConfirmed = onWakeWordConfirmed,
+        _onSpeechEndDetected = onSpeechEndDetected,
         _onRmsChanged = onRmsChanged,
         _now = now ?? DateTime.now {
     _gate.addListener(_onGateChanged);
@@ -188,6 +182,8 @@ class VoicePipelineController extends ChangeNotifier {
   final Future<bool> Function(VoiceShortcut shortcut)? _onConfirmShortcut;
   final FutureOr<void> Function(VoiceShortcut shortcut)? _onExecuteShortcut;
   final FutureOr<void> Function(String transcript)? _onTranscript;
+  final FutureOr<void> Function()? _onWakeWordConfirmed;
+  final FutureOr<void> Function()? _onSpeechEndDetected;
   final ValueChanged<double>? _onRmsChanged;
   final DateTime Function() _now;
   final int sampleRate;
@@ -336,7 +332,16 @@ class VoicePipelineController extends ChangeNotifier {
     _notifySafely();
 
     if (!_canCapture || pcm.isEmpty) return null;
+    _notifySpeechEndDetected();
     return _transcribeAndDispatch(pcm);
+  }
+
+  void _notifySpeechEndDetected() {
+    final cb = _onSpeechEndDetected;
+    if (cb == null) return;
+    try {
+      unawaited(Future<void>.sync(cb).catchError((_) {}));
+    } catch (_) {}
   }
 
   /// Captura um comando de voz único pelo microfone nativo (`AudioRecord`),
@@ -422,6 +427,7 @@ class VoicePipelineController extends ChangeNotifier {
     if (_mode != VoicePipelineMode.singleTurn) return null;
     final pcm = await _drainSingleTurnCapture();
     if (!_canCapture || pcm.isEmpty) return null;
+    _notifySpeechEndDetected();
     return _transcribeAndDispatch(pcm);
   }
 
@@ -457,6 +463,7 @@ class VoicePipelineController extends ChangeNotifier {
       }
       await _drainSingleTurnCapture();
       if (_canCapture && segment.isNotEmpty) {
+        _notifySpeechEndDetected();
         await _transcribeAndDispatch(segment);
       }
       return;
@@ -577,6 +584,9 @@ class VoicePipelineController extends ChangeNotifier {
     if (_mode != VoicePipelineMode.continuous || !_canCapture) return;
     await for (final segment in _vad.processFrame(frame)) {
       if (_mode != VoicePipelineMode.continuous || !_canCapture) break;
+      if (segment.isNotEmpty) {
+        _notifySpeechEndDetected();
+      }
       await _handleContinuousSegment(segment);
     }
   }
@@ -670,6 +680,7 @@ class VoicePipelineController extends ChangeNotifier {
         final wakeCommand = BargeInMatcher.extractWakeCommand(text);
         if (wakeCommand == null) return;
         if (wakeCommand.isEmpty) {
+          await _onWakeWordConfirmed?.call();
           _continuityUntil = _now().add(continuityWindow);
           return;
         }
@@ -685,6 +696,7 @@ class VoicePipelineController extends ChangeNotifier {
       final wakeCommand = BargeInMatcher.extractWakeCommand(text);
       if (wakeCommand == null) return;
       if (wakeCommand.isEmpty) {
+        await _onWakeWordConfirmed?.call();
         _continuityUntil = _now().add(continuityWindow);
         return;
       }

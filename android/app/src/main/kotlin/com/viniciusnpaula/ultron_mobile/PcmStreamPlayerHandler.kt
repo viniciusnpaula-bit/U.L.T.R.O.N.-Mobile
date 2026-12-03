@@ -1,5 +1,6 @@
 package com.viniciusnpaula.ultron_mobile
 
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
@@ -16,7 +17,11 @@ import kotlin.math.max
  * Reprodutor PCM16 mono em streaming (24 kHz padrão para Gemini Live) usando
  * Android AudioTrack com flush instantâneo para barge-in em tempo real.
  */
-class PcmStreamPlayerHandler(messenger: BinaryMessenger) : MethodChannel.MethodCallHandler {
+class PcmStreamPlayerHandler(
+    context: Context,
+    messenger: BinaryMessenger,
+) : MethodChannel.MethodCallHandler {
+    private val appContext = context.applicationContext
     companion object {
         const val CHANNEL = "com.viniciusnpaula.ultron_mobile/pcm_player"
         private const val DEFAULT_SAMPLE_RATE = 24000
@@ -110,6 +115,7 @@ class PcmStreamPlayerHandler(messenger: BinaryMessenger) : MethodChannel.MethodC
                     currentSampleRate = sampleRate
                     active.set(true)
                     MainActivity.isUltronSpeakingGlobal = true
+                    AudioFocusDucker.acquire(appContext, "pcm_live")
                     true
                 }
             } catch (_: Exception) {
@@ -128,6 +134,15 @@ class PcmStreamPlayerHandler(messenger: BinaryMessenger) : MethodChannel.MethodC
                 track.play()
             }
             MainActivity.isUltronSpeakingGlobal = true
+            var maxAbs = 0
+            var i = 0
+            while (i + 1 < bytes.size) {
+                val sample = (bytes[i].toInt() and 0xFF) or (bytes[i + 1].toInt() shl 8)
+                val absVal = if (sample < 0) -sample else sample
+                if (absVal > maxAbs) maxAbs = absVal
+                i += 8
+            }
+            DynamicIslandService.updateAudioRms((maxAbs / 18000f).coerceIn(0f, 1f))
             track.write(bytes, 0, bytes.size, AudioTrack.WRITE_BLOCKING)
         } catch (_: Exception) {
         }
@@ -149,6 +164,7 @@ class PcmStreamPlayerHandler(messenger: BinaryMessenger) : MethodChannel.MethodC
             } finally {
                 MainActivity.isUltronSpeakingGlobal = false
                 MainActivity.lastSpeechEndTimestampMs = System.currentTimeMillis()
+                AudioFocusDucker.release(appContext, "pcm_live")
             }
         }
     }
@@ -156,6 +172,7 @@ class PcmStreamPlayerHandler(messenger: BinaryMessenger) : MethodChannel.MethodC
     fun stopTrack() {
         synchronized(lock) {
             active.set(false)
+            AudioFocusDucker.release(appContext, "pcm_live")
             releaseTrackLocked()
         }
     }

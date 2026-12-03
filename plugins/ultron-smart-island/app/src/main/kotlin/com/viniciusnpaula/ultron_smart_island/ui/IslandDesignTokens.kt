@@ -15,7 +15,13 @@ data class IslandThemePalette(
  */
 object IslandDesignTokens {
     const val CUTOUT_CORE_BLACK: Int = 0xFF000000.toInt()
-    const val OBSIDIAN_SURFACE: Int = 0xFF0D0F12.toInt()
+    const val OBSIDIAN_SURFACE: Int = 0xFF07090D.toInt()
+    const val OBSIDIAN_DEEP: Int = 0xFF080A0F.toInt()
+    const val OBSIDIAN_STEEL: Int = 0xFF252A30.toInt()
+    const val OBSIDIAN_STEEL_60: Int = 0x99252A30.toInt()
+    const val OBSIDIAN_HAIRLINE: Int = 0xFFBFC7CE.toInt()
+    const val OBSIDIAN_HAIRLINE_10: Int = 0x1ABFC7CE
+    const val OBSIDIAN_HAIRLINE_15: Int = 0x26BFC7CE
     const val OBSIDIAN_ALPHA_DEFAULT: Float = 0.94f
 
     const val DUSK_SURFACE: Int = 0xFF14161F.toInt()
@@ -45,10 +51,9 @@ object IslandDesignTokens {
     const val HAIRLINE_ALPHA_ACTIVE: Float = 0.28f
     const val HAIRLINE_ALPHA_PAUSED: Float = 0.14f
 
-    const val PERSONA_ULTRON: Int = 0xFFEF233C.toInt()
-    const val PERSONA_JARVIS: Int = 0xFF38BDF8.toInt()
-    const val PERSONA_VISAO: Int = 0xFFF59E0B.toInt()
-    const val PERSONA_EDITH: Int = 0xFF10B981.toInt()
+    const val PERSONA_ULTRON: Int = 0xFFD92332.toInt()
+    const val PERSONA_JARVIS: Int = 0xFF3E8FBF.toInt()
+    const val PERSONA_VISAO: Int = 0xFFF5A623.toInt()
 
     const val POWER_CHARGING: Int = 0xFF10B981.toInt()
     const val POWER_LOW_BATTERY: Int = 0xFFEF4444.toInt()
@@ -59,7 +64,6 @@ object IslandDesignTokens {
         PERSONA_ULTRON,
         PERSONA_JARVIS,
         PERSONA_VISAO,
-        PERSONA_EDITH,
     )
 
     fun personaColor(persona: String?): Int {
@@ -67,7 +71,6 @@ object IslandDesignTokens {
         return when {
             clean.contains("JARVIS") -> PERSONA_JARVIS
             clean.contains("VISAO") || clean.contains("VISÃO") -> PERSONA_VISAO
-            clean.contains("EDITH") -> PERSONA_EDITH
             else -> PERSONA_ULTRON
         }
     }

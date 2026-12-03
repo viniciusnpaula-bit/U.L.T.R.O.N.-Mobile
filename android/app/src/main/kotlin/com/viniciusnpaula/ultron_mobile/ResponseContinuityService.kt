@@ -24,8 +24,10 @@ class ResponseContinuityService : Service() {
     companion object {
         private const val CHANNEL_ID = "ultron_response_continuity_channel"
         private const val READY_CHANNEL_ID = "ultron_response_ready_channel"
+        private const val DISCREET_CHANNEL_ID = "ultron_discreet_summary_channel"
         private const val FOREGROUND_ID = 2071
         private const val READY_NOTIFICATION_ID = 2072
+        private const val DISCREET_NOTIFICATION_ID = 2073
 
         const val ACTION_UPDATE = "com.viniciusnpaula.ultron_mobile.RESPONSE_CONTINUITY_UPDATE"
         const val ACTION_STOP = "com.viniciusnpaula.ultron_mobile.RESPONSE_CONTINUITY_STOP"
@@ -71,7 +73,20 @@ class ResponseContinuityService : Service() {
             }
         }
 
-        fun postBackgroundAnswerReady(context: Context, title: String, body: String) {
+        @JvmOverloads
+        fun postBackgroundAnswerReady(
+            context: Context,
+            title: String,
+            body: String,
+            silent: Boolean = false,
+        ) {
+            if (silent) {
+                postSilentDiscreetSummary(context, title, body)
+                return
+            }
+            if (FloatingOrbService.isIslandActive) {
+                return
+            }
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 ?: return
             ensureChannels(nm)
@@ -103,6 +118,41 @@ class ResponseContinuityService : Service() {
             }
         }
 
+        fun postSilentDiscreetSummary(context: Context, title: String, body: String) {
+            val cleanBody = body.trim().take(700)
+            if (cleanBody.isEmpty()) return
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return
+            ensureChannels(nm)
+
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val openPending = PendingIntent.getActivity(
+                context,
+                DISCREET_NOTIFICATION_ID,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+
+            val notification = NotificationCompat.Builder(context, DISCREET_CHANNEL_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(title.ifBlank { "U.L.T.R.O.N. (Modo Discreto)" })
+                .setContentText(cleanBody.take(120))
+                .setStyle(NotificationCompat.BigTextStyle().bigText(cleanBody))
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setSilent(true)
+                .setOnlyAlertOnce(true)
+                .setAutoCancel(true)
+                .setContentIntent(openPending)
+                .build()
+
+            try {
+                nm.notify(DISCREET_NOTIFICATION_ID, notification)
+            } catch (_: SecurityException) {
+            }
+        }
+
         private fun ensureChannels(nm: NotificationManager) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 if (nm.getNotificationChannel(CHANNEL_ID) == null) {
@@ -123,6 +173,19 @@ class ResponseContinuityService : Service() {
                         NotificationManager.IMPORTANCE_DEFAULT,
                     ).apply {
                         description = "Exibe respostas finalizadas enquanto o aplicativo estava em segundo plano."
+                    }
+                    nm.createNotificationChannel(ch)
+                }
+                if (nm.getNotificationChannel(DISCREET_CHANNEL_ID) == null) {
+                    val ch = NotificationChannel(
+                        DISCREET_CHANNEL_ID,
+                        "Resumos silenciosos (Modo Discreto)",
+                        NotificationManager.IMPORTANCE_LOW,
+                    ).apply {
+                        description = "Entrega respostas resumidas sem som nem banner quando o Modo Discreto está ativo."
+                        setSound(null, null)
+                        enableVibration(false)
+                        setShowBadge(false)
                     }
                     nm.createNotificationChannel(ch)
                 }

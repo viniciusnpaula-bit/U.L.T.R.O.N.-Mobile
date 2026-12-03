@@ -205,6 +205,8 @@ void main() {
         150,
         scrollable: find.byType(Scrollable).first,
       );
+      await tester.ensureVisible(find.text('pt-br-x-pte-local'));
+      await tester.pumpAndSettle();
       expect(find.text('pt-br-x-pte-local'), findsOneWidget);
       expect(find.text('pt-br-x-ptd-local'), findsOneWidget);
 

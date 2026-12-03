@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
+import '../bridge/bridge_ws_client.dart';
 import '../core/security/action_gate.dart';
 import '../core/security/auth_gate.dart';
 import 'ai_provider_service.dart' show redactSecret;
@@ -10,6 +11,7 @@ import 'desktop_pairing_service.dart';
 import 'device_control_service.dart';
 import 'headset_handoff_service.dart';
 import 'obsidian_service.dart';
+import 'synthesis_protocol_service.dart';
 import 'workflow_scheduler_service.dart';
 
 /// Resultado da execução local de um comando enviado pelo U.L.T.R.O.N. Desktop.
@@ -44,6 +46,9 @@ class DesktopCommandListener {
     this.actionGate = const ActionGate(),
     this.confirmAction,
     this.onCommandHandled,
+    this.onStatusChanged,
+    this.onUnlocksSyncReceived,
+    this.wsClient,
     this.pollWaitSeconds = 20,
     this.clockSkewMs = 60000,
     DateTime Function()? now,
@@ -57,6 +62,10 @@ class DesktopCommandListener {
   final ActionGate actionGate;
   final Future<bool> Function(ActionSimulation simulation)? confirmAction;
   final void Function(DesktopInboundResult result)? onCommandHandled;
+  final void Function(DesktopPollOutcome outcome)? onStatusChanged;
+  final Future<void> Function(Map<String, dynamic> remoteUnlocks)?
+      onUnlocksSyncReceived;
+  final BridgeWsClient? wsClient;
   final int pollWaitSeconds;
   final int clockSkewMs;
   final DateTime Function() _now;
@@ -67,9 +76,23 @@ class DesktopCommandListener {
   HttpClient? _activeClient;
   Timer? _backoffTimer;
   Completer<void>? _backoffCompleter;
+  DesktopPollOutcome? _lastOutcome;
   final LinkedHashSet<String> _seenReplayKeys = LinkedHashSet<String>();
 
   bool get isRunning => _running;
+  DesktopPollOutcome? get lastOutcome => _lastOutcome;
+  bool get isConnectedToDesktop =>
+      _running &&
+      ((wsClient?.isConnected ?? false) ||
+          _lastOutcome == DesktopPollOutcome.noContent ||
+          _lastOutcome == DesktopPollOutcome.commandHandled);
+
+  void _recordOutcome(DesktopPollOutcome outcome) {
+    if (_lastOutcome != outcome) {
+      _lastOutcome = outcome;
+      onStatusChanged?.call(outcome);
+    }
+  }
 
   static const Set<String> _safeCommands = <String>{
     'PING',
@@ -98,6 +121,7 @@ class DesktopCommandListener {
     'LIST_SKILLS',
     'SKILLS',
     'MOBILE_SKILLS',
+    'SYNC_UNLOCKS',
     'RUN_SKILL',
     'SKILL',
     'EXEC_SKILL',
@@ -145,6 +169,9 @@ class DesktopCommandListener {
       _backoffCompleter!.complete();
     }
     _backoffCompleter = null;
+    if (wsClient != null) {
+      unawaited(wsClient!.disconnect());
+    }
     try {
       _activeClient?.close(force: true);
     } catch (_) {}
@@ -172,7 +199,18 @@ class DesktopCommandListener {
     var backoff = const Duration(seconds: 2);
     try {
       while (_running) {
+        if (wsClient != null && authGate.hasBiometricAccess) {
+          if (!wsClient!.isConnected) {
+            await wsClient!.connect();
+          }
+          if (wsClient!.isConnected) {
+            _recordOutcome(DesktopPollOutcome.noContent);
+            await _sleepCancellable(const Duration(seconds: 5));
+            continue;
+          }
+        }
         final outcome = await pollOnce();
+        _recordOutcome(outcome);
         if (!_running) break;
         if (outcome == DesktopPollOutcome.commandHandled ||
             outcome == DesktopPollOutcome.noContent) {
@@ -419,6 +457,122 @@ class DesktopCommandListener {
       );
     }
 
+    return executeVerifiedCommand(
+      commandId: cmdId,
+      command: rawCmd,
+      args: args,
+      sharedSecret: config.sharedSecret,
+    );
+  }
+
+  /// Cria um [BridgeWsClient] já conectado aos executores locais de `ActionGate`,
+  /// telemetria sob demanda (1 Hz), `unlocks_sync` e `md_delta_sync`.
+  BridgeWsClient createBridgeWsClient({
+    required Future<SynthesisUnlocksState> Function(SynthesisUnlocksState remote)
+        onMergeUnlocks,
+    required Future<Directory> Function() obsidianVaultRootProvider,
+    Future<Map<String, dynamic>> Function(Map<String, dynamic> payload)?
+        onIslandPush,
+    String Function()? activeProfileIdProvider,
+    bool Function()? discreetModeProvider,
+    DateTime? processStartedAt,
+  }) {
+    final startedAt = processStartedAt ?? _now();
+    return BridgeWsClient(
+      pairingService: pairingService,
+      now: _now,
+      nonceGenerator: _nonceGenerator,
+      onUnlocksSync: onMergeUnlocks,
+      obsidianVaultRootProvider: obsidianVaultRootProvider,
+      onIslandPush: onIslandPush,
+      onRemoteAction: (cmdId, cmd, args) async {
+        final res = await executeVerifiedCommand(
+          commandId: cmdId,
+          command: cmd,
+          args: args,
+        );
+        onCommandHandled?.call(res);
+        return <String, dynamic>{
+          'command_id': res.commandId,
+          'command': res.command,
+          'ok': res.ok,
+          'status': res.status,
+          'message': res.message,
+          'data': res.data,
+        };
+      },
+      onTelemetrySampleRequested: (subscriptionId) async {
+        final st = await deviceService.getStatus();
+        final now = _now();
+        return <String, dynamic>{
+          'subscriptionId': subscriptionId,
+          'sampledAtMs': now.millisecondsSinceEpoch,
+          'batteryLevel': st.batteryLevel.clamp(0, 100),
+          'isCharging': st.isCharging,
+          'batteryTempC': st.batteryTempC,
+          'ramUsedMb': st.ramUsedMb,
+          'ramTotalMb': st.ramTotalMb,
+          'ramFreeMb': st.ramFreeMb,
+          'wifiConnected': st.wifiConnected,
+          'cellularConnected': st.cellularConnected,
+          'networkType': st.wifiConnected
+              ? 'wifi'
+              : (st.cellularConnected ? 'cellular' : 'offline'),
+          'torchOn': st.torchOn,
+          'volumePercent': st.volumePercent.clamp(0, 100),
+          'ringerMode': st.ringerMode.toLowerCase(),
+          'activeProfile': activeProfileIdProvider?.call() ?? 'ultron',
+          'discreetMode': discreetModeProvider?.call() ?? false,
+          'uptimeMs': now.difference(startedAt).inMilliseconds.clamp(0, 1 << 60),
+        };
+      },
+    );
+  }
+
+  /// Executa um comando já autenticado via HTTP ou WebSocket (`/ws/mobile/bridge`),
+  /// aplicando `AuthGate`, allowlist, `ActionGate` e `AuditLogService`.
+  Future<DesktopInboundResult> executeVerifiedCommand({
+    required String commandId,
+    required String command,
+    Map<String, dynamic> args = const <String, dynamic>{},
+    String sharedSecret = '',
+  }) async {
+    final rawCmd = command.trim().toUpperCase();
+    if (!authGate.hasBiometricAccess) {
+      await deviceService.recordAudit(
+        actor: 'DESKTOP_LAN',
+        action: rawCmd,
+        target: commandId,
+        status: 'DENIED',
+        detail: 'Sessão mobile sem acesso biométrico (Nível 3 exigido)',
+      );
+      return DesktopInboundResult(
+        commandId: commandId,
+        command: rawCmd,
+        ok: false,
+        status: 'denied',
+        message:
+            'Ponte Desktop requer autenticação biométrica (Nível 3) no celular.',
+      );
+    }
+
+    if (!_safeCommands.contains(rawCmd) && !_sensitiveCommands.contains(rawCmd)) {
+      await deviceService.recordAudit(
+        actor: 'DESKTOP_LAN',
+        action: rawCmd,
+        target: commandId,
+        status: 'DENIED',
+        detail: 'Comando fora da allowlist Desktop->Mobile',
+      );
+      return DesktopInboundResult(
+        commandId: commandId,
+        command: rawCmd,
+        ok: false,
+        status: 'unsupported',
+        message: 'Comando "$rawCmd" não permitido pela política do Mobile.',
+      );
+    }
+
     if (_sensitiveCommands.contains(rawCmd)) {
       final simTag = _buildActionTag(rawCmd, args);
       final sim = actionGate.simulate(simTag);
@@ -428,12 +582,12 @@ class DesktopCommandListener {
         await deviceService.recordAudit(
           actor: 'DESKTOP_LAN',
           action: rawCmd,
-          target: cmdId,
+          target: commandId,
           status: 'DENIED',
           detail: 'Confirmação no celular recusada/indisponível',
         );
         return DesktopInboundResult(
-          commandId: cmdId,
+          commandId: commandId,
           command: rawCmd,
           ok: false,
           status: 'cancelled',
@@ -444,26 +598,26 @@ class DesktopCommandListener {
     }
 
     try {
-      final result = await _executeAllowedCommand(cmdId, rawCmd, args);
+      final result = await _executeAllowedCommand(commandId, rawCmd, args);
       await deviceService.recordAudit(
         actor: 'DESKTOP_LAN',
         action: rawCmd,
-        target: cmdId,
+        target: commandId,
         status: result.ok ? 'EXECUTED' : 'FAILED',
         detail: result.message,
       );
       return result;
     } catch (e) {
-      final msg = redactSecret(e.toString(), config.sharedSecret);
+      final msg = redactSecret(e.toString(), sharedSecret);
       await deviceService.recordAudit(
         actor: 'DESKTOP_LAN',
         action: rawCmd,
-        target: cmdId,
+        target: commandId,
         status: 'FAILED',
         detail: msg,
       );
       return DesktopInboundResult(
-        commandId: cmdId,
+        commandId: commandId,
         command: rawCmd,
         ok: false,
         status: 'failed',
@@ -684,6 +838,18 @@ class DesktopCommandListener {
           ok: true,
           status: 'executed',
           message: '📝 Nota salva no cofre do celular.',
+        );
+
+      case 'SYNC_UNLOCKS':
+        if (onUnlocksSyncReceived != null) {
+          await onUnlocksSyncReceived!(args);
+        }
+        return DesktopInboundResult(
+          commandId: cmdId,
+          command: cmd,
+          ok: true,
+          status: 'executed',
+          message: 'Estado sincronizado.',
         );
 
       case 'READ_CALENDAR':

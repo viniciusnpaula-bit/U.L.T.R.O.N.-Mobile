@@ -203,13 +203,13 @@ class UnlockScanView(context: Context) : View(context) {
 }
 
 /**
- * Constelação U.L.T.R.O.N. com os 4 nós de persona (ULTRON, JARVIS, VISÃO, EDITH).
+ * Constelação U.L.T.R.O.N. com os 3 núcleos evolutivos (ULTRON, JARVIS, VISÃO).
  * Toque rápido aciona a escuta/barge-in da IA.
  */
 class PersonaConstellationView(context: Context) : LinearLayout(context) {
 
     private val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
-    private val dotViews = ArrayList<View>(4)
+    private val dotViews = ArrayList<View>(3)
     private val dotPaints = IslandDesignTokens.allPersonaColors
 
     var onConstellationClick: (() -> Unit)? = null

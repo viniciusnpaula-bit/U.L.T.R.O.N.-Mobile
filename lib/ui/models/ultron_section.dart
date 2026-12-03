@@ -50,6 +50,12 @@ enum UltronSection {
     icon: Icons.desktop_windows_outlined,
     selectedIcon: Icons.desktop_windows_rounded,
   ),
+  plugins(
+    label: 'Plugins',
+    subtitle: 'ULTRON Dynamic islands e módulos extras',
+    icon: Icons.extension_outlined,
+    selectedIcon: Icons.extension_rounded,
+  ),
   security(
     label: 'Segurança',
     subtitle: 'PIN, biometria, NFC e auditoria',

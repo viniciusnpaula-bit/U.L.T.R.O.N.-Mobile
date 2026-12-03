@@ -750,6 +750,38 @@ class ActionGate {
           canDegradeToOffline: true,
         );
 
+      case 'BLUETOOTH_ON':
+      case 'BLUETOOTH_OFF':
+      case 'BLUETOOTH_TOGGLE':
+        return ActionSimulation(
+          actionCode: op,
+          riskLevel: RiskLevel.safe,
+          description: switch (op) {
+            'BLUETOOTH_ON' => 'Ativação do adaptador Bluetooth',
+            'BLUETOOTH_OFF' => 'Desativação do adaptador Bluetooth',
+            _ => 'Alternância do adaptador Bluetooth',
+          },
+          targetResource: 'BluetoothAdapter / Acessibilidade',
+          requiresConfirmation: false,
+          estimatedImpact:
+              'Altera o estado do Bluetooth ou abre o painel de 1 toque no Android 13+.',
+          canDegradeToOffline: true,
+        );
+
+      case 'RINGER_SILENT':
+      case 'RINGER_VIBRATE':
+      case 'RINGER_NORMAL':
+      case 'RINGER_MODE':
+        return ActionSimulation(
+          actionCode: op,
+          riskLevel: RiskLevel.safe,
+          description: 'Ajuste do modo de som/toque do dispositivo',
+          targetResource: 'AudioManager RingerMode',
+          requiresConfirmation: false,
+          estimatedImpact: 'Altera o modo de som (silencioso, vibrar ou normal).',
+          canDegradeToOffline: true,
+        );
+
       case 'VOLUME_SET':
       case 'VOLUME_UP':
       case 'VOLUME_DOWN':
@@ -880,22 +912,36 @@ class ActionGate {
 
       case 'FLOW_CREATE':
       case 'FLOW_SCHEDULE':
-      case 'FLOW_DELETE':
+        final fullPayload = parts.skip(1).join(':');
+        final segments = fullPayload.split('|');
+        final rawSteps =
+            op == 'FLOW_CREATE' && segments.length > 1 ? segments[1].trim() : '';
+        final hasElevatedStep = _flowPayloadHasNonSafeStep(rawSteps);
         return ActionSimulation(
           actionCode: op,
-          riskLevel: RiskLevel.sensitive,
-          description: switch (op) {
-            'FLOW_CREATE' =>
-              'Criação de fluxo dinâmico encadeando ações e skills',
-            'FLOW_SCHEDULE' =>
-              'Agendamento de fluxo recorrente ou temporizado via AlarmManager',
-            _ => 'Exclusão de fluxo agendado',
-          },
+          riskLevel: hasElevatedStep ? RiskLevel.sensitive : RiskLevel.safe,
+          description: op == 'FLOW_CREATE'
+              ? 'Agendamento de ação ou fluxo dinâmico no dispositivo'
+              : 'Reagendamento de fluxo via AlarmManager',
           targetResource:
               'WorkflowSchedulerService (${arg1.isEmpty ? 'Fluxo' : arg1})',
-          requiresConfirmation: true,
+          requiresConfirmation: hasElevatedStep,
+          estimatedImpact: hasElevatedStep
+              ? 'Fluxo contém ações sensíveis/críticas; requer confirmação e validação do AuthGate.'
+              : 'Agenda rotina local segura no SQLite e AlarmManager do aparelho.',
+          canDegradeToOffline: true,
+        );
+
+      case 'FLOW_DELETE':
+        return ActionSimulation(
+          actionCode: 'FLOW_DELETE',
+          riskLevel: RiskLevel.safe,
+          description: 'Exclusão de ação ou fluxo agendado',
+          targetResource:
+              'WorkflowSchedulerService (${arg1.isEmpty ? 'Fluxo' : arg1})',
+          requiresConfirmation: false,
           estimatedImpact:
-              'Altera a tabela persistente de automações e alarmes agendados do dispositivo.',
+              'Remove o fluxo da tabela local e cancela o alarme no AlarmManager.',
           canDegradeToOffline: true,
         );
 
@@ -1077,6 +1123,35 @@ class ActionGate {
           canDegradeToOffline: true,
         );
     }
+  }
+
+  bool _flowPayloadHasNonSafeStep(String rawSteps) {
+    final trimmed = rawSteps.trim();
+    if (trimmed.isEmpty) return false;
+    final tagMatches = RegExp(
+      r'\[(?:ACTION:((?:(?:\[\s*[xX ]?\s*\])|[^\]])+)|HTTP:(GET|POST|PUT|PATCH|DELETE):([^\]]+))\]',
+      caseSensitive: false,
+    ).allMatches(trimmed).toList();
+    if (tagMatches.isNotEmpty) {
+      for (final m in tagMatches) {
+        if (simulate(m.group(0)!).riskLevel != RiskLevel.safe) {
+          return true;
+        }
+      }
+      return false;
+    }
+    final tokens = trimmed
+        .split(RegExp(r'\s*(?:->|;|,|\+)\s*'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty);
+    for (final tok in tokens) {
+      final normalized =
+          tok.toUpperCase().startsWith('ACTION:') ? '[$tok]' : '[ACTION:$tok]';
+      if (simulate(normalized).riskLevel != RiskLevel.safe) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// Identifica hosts de metadata/link-local bloqueados por política anti-SSRF

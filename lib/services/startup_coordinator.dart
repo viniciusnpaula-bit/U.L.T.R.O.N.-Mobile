@@ -19,13 +19,16 @@ class StartupCoordinator extends ChangeNotifier {
     Future<void> Function()? initAiProviders,
     Future<void> Function()? initAudio,
     Future<FragmentProgram?> Function()? loadShader,
+    Future<FragmentProgram?> Function()? loadFluidGridShader,
     VoiceService? voiceService,
     AiProviderStore? aiProviderStore,
     this.shaderAssetPath = 'shaders/crimson_core.frag',
+    this.fluidGridAssetPath = 'shaders/fluid_grid.frag',
   })  : _initVault = initVault,
         _initAiProviders = initAiProviders,
         _initAudio = initAudio,
         _loadShader = loadShader,
+        _loadFluidGridShader = loadFluidGridShader,
         _voiceService = voiceService,
         _aiStore = aiProviderStore;
 
@@ -33,15 +36,18 @@ class StartupCoordinator extends ChangeNotifier {
   final Future<void> Function()? _initAiProviders;
   final Future<void> Function()? _initAudio;
   final Future<FragmentProgram?> Function()? _loadShader;
+  final Future<FragmentProgram?> Function()? _loadFluidGridShader;
   VoiceService? _voiceService;
   AiProviderStore? _aiStore;
   final String shaderAssetPath;
+  final String fluidGridAssetPath;
 
   BootStage _stage = BootStage.vault;
   String? _error;
   bool _isRunning = false;
   Future<bool>? _inFlight;
   FragmentProgram? _shaderProgram;
+  FragmentProgram? _fluidGridProgram;
   bool _disposed = false;
 
   BootStage get stage => _stage;
@@ -49,6 +55,7 @@ class StartupCoordinator extends ChangeNotifier {
   bool get isRunning => _isRunning;
   bool get isReady => _stage == BootStage.ready && _error == null;
   FragmentProgram? get shaderProgram => _shaderProgram;
+  FragmentProgram? get fluidGridProgram => _fluidGridProgram;
 
   double get progress => switch (_stage) {
         BootStage.vault => 0.15,
@@ -62,7 +69,7 @@ class StartupCoordinator extends ChangeNotifier {
         BootStage.vault => 'Abrindo cofre e histórico local…',
         BootStage.aiProviders => 'Carregando provedores de IA e STT…',
         BootStage.audio => 'Inicializando pipeline de voz…',
-        BootStage.shader => 'Compilando núcleo visual crimson…',
+        BootStage.shader => 'Compilando núcleo visual 3D…',
         BootStage.ready => 'Sistemas operacionais.',
       };
 
@@ -105,6 +112,9 @@ class StartupCoordinator extends ChangeNotifier {
       _notifySafely();
       _shaderProgram =
           await (_loadShader != null ? _loadShader() : _defaultLoadShader());
+      _fluidGridProgram = await (_loadFluidGridShader != null
+          ? _loadFluidGridShader()
+          : _defaultLoadFluidGridShader());
       if (_disposed) return false;
 
       _stage = BootStage.ready;
@@ -147,12 +157,21 @@ class StartupCoordinator extends ChangeNotifier {
     }
   }
 
+  Future<FragmentProgram?> _defaultLoadFluidGridShader() async {
+    try {
+      return await FragmentProgram.fromAsset(fluidGridAssetPath);
+    } catch (_) {
+      return null;
+    }
+  }
+
   void reset() {
     if (_inFlight != null) return;
     _stage = BootStage.vault;
     _error = null;
     _isRunning = false;
     _shaderProgram = null;
+    _fluidGridProgram = null;
     _notifySafely();
   }
 

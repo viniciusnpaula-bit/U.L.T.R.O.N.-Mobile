@@ -77,6 +77,8 @@ class VoiceService {
   final FishAudioTtsService _fishService;
   VoidCallback? onSpeakComplete;
   void Function(bool speaking)? onSpeakingChanged;
+  Future<bool> Function()? isDiscreetSilentCallback;
+  Future<void> Function(String cleanText)? onDiscreetSuppressed;
   Future<void>? _initializing;
   bool _ready = false;
   bool _profileExplicitlySet = false;
@@ -124,6 +126,18 @@ class VoiceService {
         _deviceChannel.invokeMethod<bool>('setUltronSpeaking',
             {'speaking': speaking}).then<void>((_) {}, onError: (_) {}),
       );
+    } catch (_) {}
+  }
+
+  Future<void> _playSoundCue(
+    String cue, {
+    bool bypassDiscreet = false,
+  }) async {
+    try {
+      await _deviceChannel.invokeMethod<bool>('playSoundCue', {
+        'cue': cue,
+        'bypassDiscreet': bypassDiscreet,
+      });
     } catch (_) {}
   }
 
@@ -337,11 +351,24 @@ class VoiceService {
     String text, {
     int maxSpokenChars = SpeechText.defaultMaxSpokenChars,
     VoiceEmotion? emotionOverride,
+    bool bypassDiscreetMode = false,
   }) async {
     if (!enabled) return;
     final parsed = VoiceEmotionParser.parse(text);
     final emotion = emotionOverride ?? parsed.emotion;
     lastDetectedEmotion = emotion;
+    if (!bypassDiscreetMode && isDiscreetSilentCallback != null) {
+      var discreetSilent = false;
+      try {
+        discreetSilent = await isDiscreetSilentCallback!();
+      } catch (_) {}
+      if (discreetSilent) {
+        try {
+          await onDiscreetSuppressed?.call(parsed.cleanText.trim());
+        } catch (_) {}
+        return;
+      }
+    }
     final normalized = TtsTextNormalizer.normalize(parsed.cleanText.trim());
     final chunks =
         SpeechText.prepareChunks(normalized, maxSpokenChars: maxSpokenChars);
@@ -354,6 +381,10 @@ class VoiceService {
     if (emotion != VoiceEmotion.neutro) {
       await _applyEmotionModulation(emotion);
     }
+    if (generation != _generation) return;
+    unawaited(
+      _playSoundCue('tts_start', bypassDiscreet: bypassDiscreetMode),
+    );
     _notifyNativeSpeaking(true);
     var completedNaturally = false;
     try {
@@ -382,6 +413,9 @@ class VoiceService {
       if (generation == _generation) {
         _notifyNativeSpeaking(false);
         if (completedNaturally) {
+          unawaited(
+            _playSoundCue('tts_end', bypassDiscreet: bypassDiscreetMode),
+          );
           onSpeakComplete?.call();
         }
       }
@@ -425,7 +459,7 @@ class VoiceService {
   }
 
   Future<void> preview() => speak(
-        'Sistemas online. Eu sou ${wakeWordProfile == WakeWordProfile.edith ? 'a' : 'o'} ${wakeWordProfile.label}, pronto para suas ordens.',
+        'Sistemas online. Eu sou o ${wakeWordProfile.label}, pronto para suas ordens.',
       );
 
   Future<void> stop() async {

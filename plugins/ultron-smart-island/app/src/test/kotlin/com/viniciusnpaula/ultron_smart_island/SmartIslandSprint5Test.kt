@@ -149,10 +149,9 @@ class SmartIslandSprint5Test {
 
     @Test
     fun `SystemEventMonitor maps U L T R O N persona palette hex colors`() {
-        assertEquals("#F10D28", SystemEventMonitor.resolvePersonaColorHex("ULTRON"))
-        assertEquals("#38BDF8", SystemEventMonitor.resolvePersonaColorHex("Jarvis"))
-        assertEquals("#F59E0B", SystemEventMonitor.resolvePersonaColorHex("Visão"))
-        assertEquals("#22C55E", SystemEventMonitor.resolvePersonaColorHex("EDITH"))
+        assertEquals("#D92332", SystemEventMonitor.resolvePersonaColorHex("ULTRON"))
+        assertEquals("#3E8FBF", SystemEventMonitor.resolvePersonaColorHex("Jarvis"))
+        assertEquals("#F5A623", SystemEventMonitor.resolvePersonaColorHex("Visão"))
     }
 
     @Test

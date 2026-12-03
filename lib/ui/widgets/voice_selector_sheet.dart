@@ -15,6 +15,9 @@ Future<void> showVoiceSelectorSheet(
   required VoiceService voiceService,
   AudioInputRouterService? audioInputService,
   AudioCaptureSource? captureSource,
+  List<WakeWordProfile> unlockedProfiles = const <WakeWordProfile>[
+    WakeWordProfile.ultron,
+  ],
   VoidCallback? onChanged,
 }) {
   return showModalBottomSheet<void>(
@@ -35,6 +38,7 @@ Future<void> showVoiceSelectorSheet(
           voiceService: voiceService,
           audioInputService: audioInputService,
           captureSource: captureSource,
+          unlockedProfiles: unlockedProfiles,
           onChanged: onChanged,
           scrollController: scrollController,
         ),
@@ -49,6 +53,9 @@ class VoiceSelectorSheet extends StatefulWidget {
     required this.voiceService,
     this.audioInputService,
     this.captureSource,
+    this.unlockedProfiles = const <WakeWordProfile>[
+      WakeWordProfile.ultron,
+    ],
     this.onChanged,
     this.scrollController,
   });
@@ -56,6 +63,7 @@ class VoiceSelectorSheet extends StatefulWidget {
   final VoiceService voiceService;
   final AudioInputRouterService? audioInputService;
   final AudioCaptureSource? captureSource;
+  final List<WakeWordProfile> unlockedProfiles;
   final VoidCallback? onChanged;
   final ScrollController? scrollController;
 
@@ -71,7 +79,6 @@ class _VoiceSelectorSheetState extends State<VoiceSelectorSheet> {
   final _fishRefUltronCtrl = TextEditingController();
   final _fishRefJarvisCtrl = TextEditingController();
   final _fishRefVisaoCtrl = TextEditingController();
-  final _fishRefEdithCtrl = TextEditingController();
 
   List<TtsVoiceOption> _voices = const [];
   bool _loading = true;
@@ -117,7 +124,6 @@ class _VoiceSelectorSheetState extends State<VoiceSelectorSheet> {
     _fishRefUltronCtrl.dispose();
     _fishRefJarvisCtrl.dispose();
     _fishRefVisaoCtrl.dispose();
-    _fishRefEdithCtrl.dispose();
     super.dispose();
   }
 
@@ -130,8 +136,6 @@ class _VoiceSelectorSheetState extends State<VoiceSelectorSheet> {
         (cfg.personaReferenceIds[WakeWordProfile.jarvis.id] ?? '').trim();
     _fishRefVisaoCtrl.text =
         (cfg.personaReferenceIds[WakeWordProfile.visao.id] ?? '').trim();
-    _fishRefEdithCtrl.text =
-        (cfg.personaReferenceIds[WakeWordProfile.edith.id] ?? '').trim();
     _fishLanguage = cfg.language;
     _fishModel = cfg.model;
     if (widget.voiceService.isFishAudioActive || cfg.isConfigured) {
@@ -331,7 +335,6 @@ class _VoiceSelectorSheetState extends State<VoiceSelectorSheet> {
         WakeWordProfile.ultron.id: _fishRefUltronCtrl.text.trim(),
         WakeWordProfile.jarvis.id: _fishRefJarvisCtrl.text.trim(),
         WakeWordProfile.visao.id: _fishRefVisaoCtrl.text.trim(),
-        WakeWordProfile.edith.id: _fishRefEdithCtrl.text.trim(),
       };
 
   Future<void> _saveAndTestFish({bool? forceEnabled}) async {
@@ -476,10 +479,10 @@ class _VoiceSelectorSheetState extends State<VoiceSelectorSheet> {
                 size: 18,
               ),
               const SizedBox(width: 8),
-              const Expanded(
+              Expanded(
                 child: Text(
-                  'Voz do U.L.T.R.O.N.',
-                  style: TextStyle(
+                  'Voz de ${AssistantPersona.forWakeProfile(widget.voiceService.wakeWordProfile).displayName}',
+                  style: const TextStyle(
                     color: Color(0xFFEEEEEE),
                     fontSize: 15,
                     fontWeight: FontWeight.w600,
@@ -528,50 +531,52 @@ class _VoiceSelectorSheetState extends State<VoiceSelectorSheet> {
           ),
           const SizedBox(height: 12),
           _buildMicrophoneSelectorSection(accent, onAccent),
-          const SizedBox(height: 12),
-          const Text(
-            'PALAVRA DE ATIVAÇÃO (WAKE-WORD KWS MULTI-PERFIL)',
-            style: TextStyle(
-              color: _rose,
-              fontSize: 10,
-              fontWeight: FontWeight.bold,
-              letterSpacing: 0.9,
+          if (widget.unlockedProfiles.length > 1) ...[
+            const SizedBox(height: 12),
+            const Text(
+              'PALAVRA DE ATIVAÇÃO (WAKE-WORD KWS)',
+              style: TextStyle(
+                color: _rose,
+                fontSize: 10,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 0.9,
+              ),
             ),
-          ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              for (final wp in WakeWordProfile.values)
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: OutlinedButton(
-                      key: ValueKey('wake_word_profile_${wp.id}'),
-                      onPressed: () => _selectWakeWord(wp),
-                      style: OutlinedButton.styleFrom(
-                        backgroundColor: currentWakeWord == wp
-                            ? accent
-                            : const Color(0xFF18181D),
-                        foregroundColor:
-                            currentWakeWord == wp ? onAccent : _rose,
-                        side: BorderSide(
-                          color: currentWakeWord == wp ? accent : _border,
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                for (final wp in widget.unlockedProfiles)
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: OutlinedButton(
+                        key: ValueKey('wake_word_profile_${wp.id}'),
+                        onPressed: () => _selectWakeWord(wp),
+                        style: OutlinedButton.styleFrom(
+                          backgroundColor: currentWakeWord == wp
+                              ? accent
+                              : const Color(0xFF18181D),
+                          foregroundColor:
+                              currentWakeWord == wp ? onAccent : _rose,
+                          side: BorderSide(
+                            color: currentWakeWord == wp ? accent : _border,
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
                         ),
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                      ),
-                      child: Text(
-                        wp.label.toUpperCase(),
-                        style: const TextStyle(
-                          fontSize: 9.5,
-                          fontWeight: FontWeight.bold,
+                        child: Text(
+                          wp.label.toUpperCase(),
+                          style: const TextStyle(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-            ],
-          ),
+              ],
+            ),
+          ],
           const SizedBox(height: 12),
           const Text(
             '1. TIMBRE E RITMO',
@@ -843,27 +848,22 @@ class _VoiceSelectorSheetState extends State<VoiceSelectorSheet> {
                     accent: accent,
                     isCurrentPersona: activeWake == WakeWordProfile.ultron,
                   ),
-                  _fishPersonaRefField(
-                    fieldKey: const ValueKey('fish_reference_id_jarvis'),
-                    controller: _fishRefJarvisCtrl,
-                    profile: WakeWordProfile.jarvis,
-                    accent: accent,
-                    isCurrentPersona: activeWake == WakeWordProfile.jarvis,
-                  ),
-                  _fishPersonaRefField(
-                    fieldKey: const ValueKey('fish_reference_id_visao'),
-                    controller: _fishRefVisaoCtrl,
-                    profile: WakeWordProfile.visao,
-                    accent: accent,
-                    isCurrentPersona: activeWake == WakeWordProfile.visao,
-                  ),
-                  _fishPersonaRefField(
-                    fieldKey: const ValueKey('fish_reference_id_edith'),
-                    controller: _fishRefEdithCtrl,
-                    profile: WakeWordProfile.edith,
-                    accent: accent,
-                    isCurrentPersona: activeWake == WakeWordProfile.edith,
-                  ),
+                  if (widget.unlockedProfiles.contains(WakeWordProfile.jarvis))
+                    _fishPersonaRefField(
+                      fieldKey: const ValueKey('fish_reference_id_jarvis'),
+                      controller: _fishRefJarvisCtrl,
+                      profile: WakeWordProfile.jarvis,
+                      accent: accent,
+                      isCurrentPersona: activeWake == WakeWordProfile.jarvis,
+                    ),
+                  if (widget.unlockedProfiles.contains(WakeWordProfile.visao))
+                    _fishPersonaRefField(
+                      fieldKey: const ValueKey('fish_reference_id_visao'),
+                      controller: _fishRefVisaoCtrl,
+                      profile: WakeWordProfile.visao,
+                      accent: accent,
+                      isCurrentPersona: activeWake == WakeWordProfile.visao,
+                    ),
                   const SizedBox(height: 8),
                   Row(
                     children: [

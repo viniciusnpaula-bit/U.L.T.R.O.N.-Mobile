@@ -113,6 +113,27 @@ void main() {
 
       final skillSim = gate.simulate('[ACTION:SKILL:modo_estudo]');
       expect(skillSim.riskLevel, RiskLevel.safe);
+
+      for (final tag in [
+        '[ACTION:BLUETOOTH_OFF]',
+        '[ACTION:BLUETOOTH_ON]',
+        '[ACTION:BLUETOOTH_TOGGLE]',
+        '[ACTION:RINGER_SILENT]',
+        '[ACTION:RINGER_VIBRATE]',
+        '[ACTION:RINGER_NORMAL]',
+        '[ACTION:FLOW_CREATE:bt_14h|[ACTION:BLUETOOTH_OFF]|14:00]',
+        '[ACTION:FLOW_DELETE:bt_14h]',
+      ]) {
+        final sim = gate.simulate(tag);
+        expect(sim.riskLevel, RiskLevel.safe, reason: tag);
+        expect(sim.requiresConfirmation, isFalse, reason: tag);
+      }
+
+      final sensitiveFlow = gate.simulate(
+        '[ACTION:FLOW_CREATE:msg_14h|[ACTION:WHATSAPP:Carlos:Oi]|14:00]',
+      );
+      expect(sensitiveFlow.riskLevel, RiskLevel.sensitive);
+      expect(sensitiveFlow.requiresConfirmation, isTrue);
     });
 
     test(

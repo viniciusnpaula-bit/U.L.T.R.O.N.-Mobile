@@ -59,6 +59,7 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.MessageDigest
 import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.max
@@ -97,6 +98,7 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
         private const val PAIRING_QR_CAMERA_PERM_REQUEST_CODE = 9106
         private const val SAF_PICK_DIR_REQUEST_CODE = 9107
         private const val SAF_PICK_FILES_REQUEST_CODE = 9108
+        private const val VISION_FUSION_REQUEST_CODE = 9415
         private const val VISION_MAX_DIM_PX = 1024
         private const val VISION_JPEG_QUALITY = 82
 
@@ -140,6 +142,21 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
             }
         }
 
+        fun notifyIslandQuickAction(action: String) {
+            instance?.runOnUiThread {
+                instance?.deviceChannel?.invokeMethod("onIslandQuickAction", action)
+            }
+        }
+
+        fun notifyIslandConfirmationResult(confirmId: String, approved: Boolean) {
+            instance?.runOnUiThread {
+                instance?.deviceChannel?.invokeMethod(
+                    "onIslandConfirmationResult",
+                    mapOf("confirmId" to confirmId, "approved" to approved),
+                )
+            }
+        }
+
         /** Notifica o Flutter que uma notificação urgente foi triada em tempo real. */
         fun notifyUrgentNotificationDetected() {
             instance?.runOnUiThread {
@@ -167,6 +184,18 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
             }
         }
 
+        fun notifyWorkflowExecutedNatively(flowId: Int, summary: String) {
+            instance?.runOnUiThread {
+                instance?.deviceChannel?.invokeMethod(
+                    "onWorkflowExecutedNatively",
+                    mapOf(
+                        "flowId" to flowId,
+                        "summary" to summary,
+                    ),
+                )
+            }
+        }
+
         fun consumePendingWorkflowIds(): List<Int> {
             synchronized(pendingWorkflowIds) {
                 val copy = pendingWorkflowIds.toList()
@@ -180,6 +209,9 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
 
         @Volatile
         private var pendingOrbRequireUnlock: Boolean = false
+
+        @Volatile
+        private var pendingIslandQuickAction: String? = null
 
         fun notifyFloatingOrbTap(requiresUnlock: Boolean) {
             pendingOrbTap = true
@@ -206,6 +238,14 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
         val channel = deviceChannel ?: return
         val payload = consumePendingOrbTap() ?: return
         channel.invokeMethod("onFloatingOrbTapped", payload)
+    }
+
+    private fun deliverPendingIslandQuickAction() {
+        if (!isActivityResumed) return
+        val channel = deviceChannel ?: return
+        val action = pendingIslandQuickAction ?: return
+        pendingIslandQuickAction = null
+        channel.invokeMethod("onIslandQuickAction", action)
     }
 
     /** Entrega a wake word pendente ao Flutter; só consome quando a Activity está em 1º plano. */
@@ -278,6 +318,34 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
             } else {
                 pending?.error("CALENDAR_PERMISSION_DENIED", "Permissão de Agenda (Calendário) negada.", null)
             }
+        } else if (requestCode == 9045) {
+            val pending = pendingCallResult
+            val label = pendingCallLabel
+            val dialTarget = pendingCallDial
+            pendingCallResult = null
+            pendingCallLabel = null
+            pendingCallDial = null
+            if (pending != null && !dialTarget.isNullOrEmpty()) {
+                val callGranted = ContextCompat.checkSelfPermission(
+                    this, Manifest.permission.CALL_PHONE
+                ) == PackageManager.PERMISSION_GRANTED
+                try {
+                    if (callGranted) {
+                        val callIntent = Intent(Intent.ACTION_CALL, Uri.parse("tel:$dialTarget")).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(callIntent)
+                        pending.success("Ligação telefônica iniciada para ${label ?: dialTarget} ($dialTarget).")
+                    } else {
+                        DeviceHardwareHelper.dialNumber(this, dialTarget)
+                        pending.success(
+                            "Permissão de ligação direta negada; discador aberto para ${label ?: dialTarget} ($dialTarget)."
+                        )
+                    }
+                } catch (e: Exception) {
+                    pending.error("CALL_ERROR", e.message ?: "Falha ao iniciar ligação.", null)
+                }
+            }
         } else if (requestCode == PAIRING_QR_CAMERA_PERM_REQUEST_CODE) {
             val camGranted = ContextCompat.checkSelfPermission(
                 this, Manifest.permission.CAMERA
@@ -295,6 +363,12 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == VISION_FUSION_REQUEST_CODE) {
+            val pending = pendingVisionFusionResult ?: return
+            pendingVisionFusionResult = null
+            pending.success(resultCode == Activity.RESULT_OK)
+            return
+        }
         if (requestCode == SAF_PICK_DIR_REQUEST_CODE) {
             val pending = pendingSafDirResult ?: return
             pendingSafDirResult = null
@@ -334,8 +408,13 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
                 pending.success(null)
                 return
             }
-            val parsed = IntentIntegrator.parseActivityResult(IntentIntegrator.REQUEST_CODE, resultCode, data)
-            val contents = parsed?.contents ?: data?.getStringExtra("SCAN_RESULT")
+            val direct = data?.getStringExtra(PairingQrScannerActivity.EXTRA_SCAN_RESULT)
+            val contents = if (!direct.isNullOrBlank()) {
+                direct
+            } else {
+                val parsed = IntentIntegrator.parseActivityResult(IntentIntegrator.REQUEST_CODE, resultCode, data)
+                parsed?.contents ?: data?.getStringExtra("SCAN_RESULT")
+            }
             pending.success(contents)
             return
         }
@@ -417,6 +496,14 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
                 startSentinelService()
             }
         }
+        val islandAction = intent?.getStringExtra(SmartIslandCoreBridge.EXTRA_ISLAND_QUICK_ACTION)
+        if (!islandAction.isNullOrBlank()) {
+            intent.removeExtra(SmartIslandCoreBridge.EXTRA_ISLAND_QUICK_ACTION)
+            pendingIslandQuickAction = islandAction
+            if (isActivityResumed) {
+                deliverPendingIslandQuickAction()
+            }
+        }
     }
 
     private fun captureTileIntent(intent: Intent?) {
@@ -474,6 +561,7 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        SmartIslandCoreBridge.init(applicationContext)
         captureTileIntent(intent)
         capturePairingIntent(intent, notifyChannel = false)
         captureNfcIntent(intent, notifyChannel = false)
@@ -504,8 +592,12 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
     private var pendingVisionResult: MethodChannel.Result? = null
     private var pendingVisionCameraUri: Uri? = null
     private var pendingQrResult: MethodChannel.Result? = null
+    private var pendingCallResult: MethodChannel.Result? = null
+    private var pendingCallLabel: String? = null
+    private var pendingCallDial: String? = null
     private var pendingSafDirResult: MethodChannel.Result? = null
     private var pendingSafFilesResult: MethodChannel.Result? = null
+    private var pendingVisionFusionResult: MethodChannel.Result? = null
     private var pendingNfcUnlockUid: String? = null
     private var nfcAdapter: NfcAdapter? = null
     private var nfcReaderEnabled: Boolean = false
@@ -615,8 +707,11 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
 
         pcmStreamPlayerHandler?.release()
         pcmStreamPlayerHandler = PcmStreamPlayerHandler(
+            context = this,
             messenger = flutterEngine.dartExecutor.binaryMessenger,
         )
+
+        SfxSoundPoolChannel.attach(flutterEngine.dartExecutor.binaryMessenger, this)
 
         nfcChannel?.setMethodCallHandler(null)
         nfcChannel = MethodChannel(
@@ -719,14 +814,17 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
         ) {
             startSentinelService()
         }
-        if (sentinelPrefs.getBoolean(FloatingOrbService.PREF_ORB_ENABLED, false) &&
+        val bankSafeActive = BankSafeModeHelper.isActive(this)
+        if (!bankSafeActive &&
+            sentinelPrefs.getBoolean(FloatingOrbService.PREF_ORB_ENABLED, false) &&
             !FloatingOrbService.isRunning &&
             FloatingOrbService.canDraw(this)
         ) {
             FloatingOrbService.start(this)
         }
         DynamicIslandService.setAppInForeground(true)
-        if (DynamicIslandService.isEnabledPref(this) &&
+        if (!bankSafeActive &&
+            DynamicIslandService.isEnabledPref(this) &&
             !DynamicIslandService.isRunning &&
             DynamicIslandService.canDraw(this)
         ) {
@@ -736,6 +834,7 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
         window?.decorView?.postDelayed({
             deliverPendingWakeWord()
             deliverPendingFloatingOrbTap()
+            deliverPendingIslandQuickAction()
         }, 600L)
         try {
             accelerometer?.let {
@@ -779,6 +878,7 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
     override fun onStop() {
         audioCaptureHandler?.stopCapture()
         pcmStreamPlayerHandler?.stopTrack()
+        AudioFocusDucker.releaseTags(this, "fg_capture", "fg_tts")
         // Ao sair de cena, volta ao comportamento normal da tela de bloqueio.
         applyLockScreenMode(false)
         super.onStop()
@@ -789,10 +889,12 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
         if (instance == this) instance = null
         actionsChannel?.setMethodCallHandler(null)
         actionsChannel = null
+        SfxSoundPoolChannel.detach()
         audioCaptureHandler?.release()
         audioCaptureHandler = null
         pcmStreamPlayerHandler?.release()
         pcmStreamPlayerHandler = null
+        AudioFocusDucker.releaseTags(this, "fg_capture", "fg_tts")
         try {
             sensorManager?.unregisterListener(this)
             DeviceHardwareHelper.releaseTorch()
@@ -809,6 +911,83 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
             }
             "toggleTorch" -> {
                 result.success(DeviceHardwareHelper.toggleTorch(this))
+            }
+            "setBluetooth" -> {
+                val enabled = call.argument<Boolean>("enabled") ?: false
+                Thread {
+                    val res = DeviceHardwareHelper.setBluetoothState(this, enabled).toMap()
+                    runOnUiThread { result.success(res) }
+                }.start()
+            }
+            "toggleBluetooth" -> {
+                Thread {
+                    val res = DeviceHardwareHelper.toggleBluetooth(this).toMap()
+                    runOnUiThread { result.success(res) }
+                }.start()
+            }
+            "setRingerMode" -> {
+                val mode = call.argument<String>("mode") ?: "normal"
+                result.success(DeviceHardwareHelper.setRingerMode(this, mode))
+            }
+            "isAccessibilityAutomationEnabled" -> {
+                result.success(UltronAccessibilityService.isEnabled(this))
+            }
+            "openAccessibilitySettings" -> {
+                UltronAccessibilityService.openAccessibilitySettings(this)
+                result.success(true)
+            }
+            "disableCoreAccessibility" -> {
+                result.success(UltronAccessibilityService.disableService())
+            }
+            "getBankSafeStatus" -> {
+                result.success(BankSafeModeHelper.inspectStatus(this))
+            }
+            "setBankSafeMode" -> {
+                val enabled = call.argument<Boolean>("enabled") ?: true
+                result.success(BankSafeModeHelper.setBankSafeMode(this, enabled))
+            }
+            "canScheduleExactAlarms" -> {
+                val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+                    am?.canScheduleExactAlarms() == true
+                } else {
+                    true
+                }
+                result.success(canExact)
+            }
+            "openExactAlarmSettings" -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    try {
+                        val intent = Intent(
+                            Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                            Uri.parse("package:$packageName"),
+                        ).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: Throwable) {
+                        result.success(false)
+                    }
+                } else {
+                    result.success(true)
+                }
+            }
+            "getInstalledPackageInfo" -> {
+                val pkg = (call.argument<String>("packageName") ?: "").trim()
+                if (pkg.isEmpty()) {
+                    result.success(mapOf("installed" to false))
+                } else {
+                    result.success(readInstalledPackageInfo(pkg))
+                }
+            }
+            "launchExternalPackage" -> {
+                val pkg = (call.argument<String>("packageName") ?: "").trim()
+                if (pkg.isEmpty()) {
+                    result.success(false)
+                } else {
+                    result.success(launchExternalPackage(pkg))
+                }
             }
             "getDeviceStatus" -> {
                 result.success(DeviceHardwareHelper.readDeviceStatus(this))
@@ -905,8 +1084,7 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
             }
             "placePhoneCall" -> {
                 val target = call.argument<String>("target") ?: ""
-                val statusMsg = placePhoneCall(target)
-                result.success(statusMsg)
+                placePhoneCallAsync(target, result)
             }
             "placeWhatsAppCall" -> {
                 val target = call.argument<String>("target") ?: ""
@@ -944,9 +1122,11 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
                 }
                 isUltronSpeakingGlobal = speaking
                 if (speaking) {
+                    AudioFocusDucker.acquire(this, "fg_tts")
                     FloatingOrbService.updateState(OrbState.SPEAKING)
                     DynamicIslandService.updateState("speaking")
                 } else {
+                    AudioFocusDucker.release(this, "fg_tts")
                     UltronTtsHelper.stopAll()
                     if (FloatingOrbService.currentState == OrbState.SPEAKING) {
                         FloatingOrbService.updateState(OrbState.IDLE)
@@ -954,6 +1134,15 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
                     if (DynamicIslandService.currentMode == IslandMode.SPEAKING) {
                         DynamicIslandService.updateState("idle")
                     }
+                }
+                result.success(true)
+            }
+            "setAudioDucking" -> {
+                val active = call.argument<Boolean>("active") ?: false
+                if (active) {
+                    AudioFocusDucker.acquire(this, "fg_capture")
+                } else {
+                    AudioFocusDucker.release(this, "fg_capture")
                 }
                 result.success(true)
             }
@@ -971,10 +1160,44 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
             "notifyBackgroundResponseReady" -> {
                 val title = call.argument<String>("title") ?: "U.L.T.R.O.N."
                 val body = call.argument<String>("body") ?: ""
+                val silent = call.argument<Boolean>("silent") ?: false
                 if (body.isNotBlank()) {
-                    ResponseContinuityService.postBackgroundAnswerReady(this, title, body)
+                    ResponseContinuityService.postBackgroundAnswerReady(this, title, body, silent = silent)
                 }
                 result.success(true)
+            }
+            "getDiscreetModeStatus" -> {
+                result.success(DiscreetModeStore.evaluate(this).toMap())
+            }
+            "setDiscreetMode" -> {
+                val mode = call.argument<String>("mode") ?: DiscreetModeStore.MODE_AUTO
+                DiscreetModeStore.setMode(this, mode)
+                result.success(DiscreetModeStore.evaluate(this).toMap())
+            }
+            "setTrustedHomeSsids" -> {
+                val raw = call.argument<List<*>>("ssids") ?: emptyList<Any?>()
+                val ssids = raw.mapNotNull { it?.toString() }
+                DiscreetModeStore.setTrustedSsids(this, ssids)
+                result.success(DiscreetModeStore.evaluate(this).toMap())
+            }
+            "triggerDeterministicHaptic" -> {
+                val outcome = call.argument<String>("outcome") ?: "confirmed"
+                DeviceHardwareHelper.triggerDeterministicHaptic(
+                    this,
+                    DeviceHardwareHelper.HapticOutcome.fromId(outcome),
+                )
+                result.success(true)
+            }
+            "postSilentDiscreetSummary" -> {
+                val title = call.argument<String>("title") ?: "U.L.T.R.O.N. (Modo Discreto)"
+                val body = call.argument<String>("body") ?: ""
+                if (body.isNotBlank()) {
+                    ResponseContinuityService.postSilentDiscreetSummary(this, title, body)
+                }
+                result.success(true)
+            }
+            "isIslandActive" -> {
+                result.success(FloatingOrbService.isIslandActive)
             }
             "configureSmartNotificationTriage" -> {
                 @Suppress("UNCHECKED_CAST")
@@ -1128,9 +1351,46 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
                     UltronTtsHelper.playAudioBytes(this, bytes, volume, result)
                 }
             }
+            "playWakeConfirmationSound" -> {
+                val bank = call.argument<String>("sfxBank")
+                SfxSoundPoolChannel.playAsync(
+                    context = this,
+                    cue = UltronSoundCue.WAKE_DETECTED,
+                    sfxBank = bank,
+                ) { ok ->
+                    result.success(ok)
+                }
+            }
+            "playSoundCue" -> {
+                val cue = UltronSoundCue.fromId(call.argument<String>("cue"))
+                val bank = call.argument<String>("sfxBank")
+                val bypassDiscreet = call.argument<Boolean>("bypassDiscreet") ?: false
+                SfxSoundPoolChannel.playAsync(
+                    context = this,
+                    cue = cue,
+                    sfxBank = bank,
+                    bypassDiscreet = bypassDiscreet,
+                ) { ok ->
+                    result.success(ok)
+                }
+            }
+            "setSfxBank" -> {
+                SfxSoundPoolChannel.setSfxBank(call.argument<String>("sfxBank"))
+                result.success(true)
+            }
             "syncBackgroundVoiceConfig" -> {
                 val wakeProfileArg = call.argument<String>("wakeWordProfile")
                     ?: UltronAudioService.loadStoredWakeProfile(this).id
+                val rawProviders = call.argument<List<Map<String, Any?>>>("aiProviders")
+                val parsedProviders = rawProviders?.mapNotNull { item ->
+                    val baseUrl = (item["baseUrl"] as? String)?.trim().orEmpty()
+                    if (baseUrl.isEmpty()) null else BackgroundAiProvider(
+                        name = (item["name"] as? String)?.trim().orEmpty().ifEmpty { "IA" },
+                        baseUrl = baseUrl,
+                        apiKey = (item["apiKey"] as? String).orEmpty(),
+                        model = (item["model"] as? String)?.trim().orEmpty(),
+                    )
+                }.orEmpty()
                 val cfg = BackgroundVoiceConfig(
                     sttUrl = call.argument<String>("sttUrl") ?: "",
                     sttKey = call.argument<String>("sttKey") ?: "",
@@ -1139,6 +1399,7 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
                     aiBaseUrl = call.argument<String>("aiBaseUrl") ?: "https://text.pollinations.ai/openai",
                     aiKey = call.argument<String>("aiKey") ?: "",
                     aiModel = call.argument<String>("aiModel") ?: "openai",
+                    aiProviders = parsedProviders,
                     fishEnabled = call.argument<Boolean>("fishEnabled") ?: false,
                     fishKey = call.argument<String>("fishKey") ?: "",
                     fishRefId = call.argument<String>("fishRefId") ?: "",
@@ -1212,7 +1473,60 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
                 val mode = call.argument<String>("mode") ?: "idle"
                 val title = call.argument<String>("title") ?: ""
                 val detail = call.argument<String>("detail") ?: ""
-                DynamicIslandService.updateState(mode, title, detail)
+                val tool = call.argument<String>("tool") ?: ""
+                val actionable = call.argument<Boolean>("actionable") ?: false
+                DynamicIslandService.updateState(mode, title, detail, tool = tool, actionable = actionable)
+                result.success(true)
+            }
+            "updateDynamicIslandRms" -> {
+                val rms = (call.argument<Number>("rms")?.toFloat() ?: 0f).coerceIn(0f, 1f)
+                DynamicIslandService.updateAudioRms(rms)
+                SmartIslandCoreBridge.pushAudioLevel(rms)
+                result.success(true)
+            }
+            "updateDynamicIslandTranscript" -> {
+                val transcript = call.argument<String>("transcript") ?: ""
+                DynamicIslandService.updateLiveTranscript(transcript)
+                result.success(true)
+            }
+            "updateDynamicIslandMeta" -> {
+                val lastReply = call.argument<String>("lastReply")
+                val aiProvider = call.argument<String>("aiProvider")
+                val pcStatus = call.argument<String>("pcStatus")
+                DynamicIslandService.updateStatusMeta(lastReply, aiProvider, pcStatus)
+                result.success(true)
+            }
+            "showDynamicIslandTool" -> {
+                val kind = call.argument<String>("kind") ?: "cog"
+                val title = call.argument<String>("title") ?: "Executando ação..."
+                val detail = call.argument<String>("detail") ?: ""
+                DynamicIslandService.showToolExecution(kind, title, detail)
+                result.success(true)
+            }
+            "showDynamicIslandDone" -> {
+                val title = call.argument<String>("title") ?: "Concluído"
+                val detail = call.argument<String>("detail") ?: ""
+                DynamicIslandService.showTaskCompleted(title, detail)
+                result.success(true)
+            }
+            "showDynamicIslandBlocked" -> {
+                val title = call.argument<String>("title") ?: "Bloqueado"
+                val detail = call.argument<String>("detail") ?: "Restrição de segurança"
+                DynamicIslandService.showSecurityBlocked(title, detail)
+                result.success(true)
+            }
+            "requestDynamicIslandConfirmation" -> {
+                val confirmId = call.argument<String>("confirmId") ?: ""
+                val title = call.argument<String>("title") ?: "Confirmar ação"
+                val detail = call.argument<String>("detail") ?: ""
+                val critical = call.argument<Boolean>("critical") ?: false
+                val requiresBiometric = call.argument<Boolean>("requiresBiometric") ?: false
+                DynamicIslandService.requestConfirmation(confirmId, title, detail, critical, requiresBiometric)
+                result.success(true)
+            }
+            "dismissDynamicIslandConfirmation" -> {
+                val confirmId = call.argument<String>("confirmId")
+                DynamicIslandService.dismissConfirmation(confirmId)
                 result.success(true)
             }
             "setDynamicIslandAccent" -> {
@@ -1226,6 +1540,149 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
                 val opened = DynamicIslandService.openConfigurator(this)
                 result.success(opened)
             }
+            "syncFocusIsland" -> {
+                val profileId = call.argument<String>("profileId") ?: "ultron"
+                val accentColor = call.argument<Number>("accentColor")?.toInt()
+                val state = call.argument<String>("state") ?: "idle"
+                val activeLabel = call.argument<String>("activeLabel") ?: ""
+                val title = profileId.uppercase()
+                if (accentColor != null) {
+                    DynamicIslandService.setAccentColor(accentColor)
+                }
+                DynamicIslandService.updateState(
+                    modeId = state,
+                    title = title,
+                    detail = activeLabel,
+                    actionable = state == "listening" || state == "speaking" || state == "thinking",
+                )
+                SmartIslandCoreBridge.pushState(
+                    mode = state,
+                    title = title,
+                    subtitle = activeLabel,
+                    accentColor = accentColor,
+                    persona = profileId,
+                )
+                result.success(true)
+            }
+            "playVisionFusionCinematic" -> {
+                if (pendingVisionFusionResult != null) {
+                    result.success(false)
+                } else {
+                    pendingVisionFusionResult = result
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(
+                        Intent(this, VisionFusionActivity::class.java),
+                        VISION_FUSION_REQUEST_CODE,
+                    )
+                }
+            }
+            "openVaultPlugin" -> {
+                val vaultPkg = "com.viniciusnpaula.ultron_vault"
+                if (!SmartIslandCoreBridge.hasSameSigningCert(this, vaultPkg)) {
+                    result.success(false)
+                } else {
+                    val rawHex = call.argument<String>("primaryHex")?.trim()?.uppercase().orEmpty()
+                    val safeHex = when (rawHex) {
+                        "#3E8FBF", "#F5A623", "#D92332" -> rawHex
+                        else -> "#D92332"
+                    }
+                    val rawBank = call.argument<String>("sfxBank")?.trim()?.lowercase().orEmpty()
+                    val safeBank = when (rawBank) {
+                        SfxSoundPoolChannel.BANK_JARVIS,
+                        SfxSoundPoolChannel.BANK_VISAO,
+                        SfxSoundPoolChannel.BANK_ULTRON -> rawBank
+                        else -> SfxSoundPoolChannel.BANK_ULTRON
+                    }
+                    val discreet = call.argument<Boolean>("discreetMode")
+                        ?: DiscreetModeStore.evaluate(this).effectiveSilent
+                    val launchIntent = Intent("com.viniciusnpaula.ultron_vault.ACTION_OPEN_VAULT").apply {
+                        setPackage(vaultPkg)
+                        putExtra("primaryHex", safeHex)
+                        putExtra("sfxBank", safeBank)
+                        putExtra("discreetMode", discreet)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    val launched = runCatching {
+                        startActivity(launchIntent)
+                        true
+                    }.getOrDefault(false)
+                    result.success(launched)
+                }
+            }
+            "setHeadsUpSuppressed" -> {
+                val suppressed = call.argument<Boolean>("suppressed") ?: false
+                SmartIslandCoreBridge.pushHeadsUpSuppression(suppressed)
+                val notifGranted = isNotificationServiceEnabled()
+                val shizukuReady = ShizukuCoreBridge.inspectStatus(this)["available"] == true
+                var shizukuApplied = false
+                if (shizukuReady) {
+                    shizukuApplied = runCatching {
+                        val method = rikka.shizuku.Shizuku::class.java.getDeclaredMethod(
+                            "newProcess",
+                            Array<String>::class.java,
+                            Array<String>::class.java,
+                            String::class.java,
+                        ).apply { isAccessible = true }
+                        val value = if (suppressed) "0" else "1"
+                        val proc = method.invoke(
+                            null,
+                            arrayOf("settings", "put", "global", "heads_up_notifications_enabled", value),
+                            null,
+                            null,
+                        ) as Process
+                        proc.waitFor() == 0
+                    }.getOrDefault(false)
+                }
+                result.success(
+                    mapOf(
+                        "suppressed" to suppressed,
+                        "notificationListener" to notifGranted,
+                        "shizukuApplied" to shizukuApplied,
+                    ),
+                )
+            }
+            "getShizukuStatus" -> {
+                result.success(ShizukuCoreBridge.inspectStatus(this))
+            }
+            "requestShizukuPermission" -> {
+                result.success(ShizukuCoreBridge.requestPermission())
+            }
+            "shizukuSetAppNotificationsMuted" -> {
+                val pkg = call.argument<String>("packageName") ?: ""
+                val muted = call.argument<Boolean>("muted") ?: true
+                Thread {
+                    val res = ShizukuCoreBridge.setAppNotificationsMuted(this, pkg, muted)
+                    runOnUiThread { result.success(res) }
+                }.start()
+            }
+            "shizukuSetWifiEnabled" -> {
+                val enabled = call.argument<Boolean>("enabled") ?: true
+                Thread {
+                    val res = ShizukuCoreBridge.setWifiEnabled(this, enabled)
+                    runOnUiThread { result.success(res) }
+                }.start()
+            }
+            "shizukuSetBluetoothEnabled" -> {
+                val enabled = call.argument<Boolean>("enabled") ?: true
+                Thread {
+                    val res = ShizukuCoreBridge.setBluetoothEnabled(this, enabled)
+                    runOnUiThread { result.success(res) }
+                }.start()
+            }
+            "shizukuSetRotationLocked" -> {
+                val locked = call.argument<Boolean>("locked") ?: true
+                Thread {
+                    val res = ShizukuCoreBridge.setRotationLocked(this, locked)
+                    runOnUiThread { result.success(res) }
+                }.start()
+            }
+            "shizukuForceStopPackage" -> {
+                val pkg = call.argument<String>("packageName") ?: ""
+                Thread {
+                    val res = ShizukuCoreBridge.forceStopPackage(this, pkg)
+                    runOnUiThread { result.success(res) }
+                }.start()
+            }
             "getDynamicIslandConfig" -> {
                 val cfg = DynamicIslandService.loadPlacement(this)
                 result.success(cfg.toMap(DynamicIslandService.isRunning))
@@ -1233,6 +1690,11 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
             "resetDynamicIslandConfig" -> {
                 val reset = DynamicIslandService.resetPlacement(this)
                 result.success(reset.toMap(DynamicIslandService.isRunning))
+            }
+            "setDynamicIslandHideOnVideo" -> {
+                val enabled = call.argument<Boolean>("enabled") ?: true
+                val updated = DynamicIslandService.setHideOnVideo(this, enabled)
+                result.success(updated.toMap(DynamicIslandService.isRunning))
             }
             "consumePendingFloatingOrbTap" -> {
                 result.success(consumePendingOrbTap())
@@ -1614,7 +2076,7 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
         }
     }
 
-    private fun placePhoneCall(target: String): String {
+    private fun placePhoneCallAsync(target: String, result: MethodChannel.Result) {
         val clean = target.trim()
         if (clean.isEmpty()) {
             throw IllegalArgumentException("Informe o contato ou número para ligar.")
@@ -1639,16 +2101,19 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             startActivity(callIntent)
-            return "Ligação telefônica iniciada para $contactLabel ($dialTarget)."
+            result.success("Ligação telefônica iniciada para $contactLabel ($dialTarget).")
+            return
         }
 
+        pendingCallResult?.error("CANCELLED", "Nova solicitação de ligação substituiu a anterior.", null)
+        pendingCallResult = result
+        pendingCallLabel = contactLabel
+        pendingCallDial = dialTarget
         ActivityCompat.requestPermissions(
             this,
             arrayOf(Manifest.permission.CALL_PHONE),
             9045
         )
-        DeviceHardwareHelper.dialNumber(this, dialTarget)
-        return "Permissão de ligação direta solicitada; discador aberto para $contactLabel ($dialTarget)."
     }
 
     private fun placeWhatsAppCall(target: String, video: Boolean): String {
@@ -1790,17 +2255,24 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
     private fun launchPairingQrScanner(result: MethodChannel.Result) {
         try {
             pendingQrResult = result
-            val intent = IntentIntegrator(this).apply {
-                setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
-                setPrompt("Aponte para o QR Code no U.L.T.R.O.N. Desktop")
-                setBeepEnabled(false)
-                setBarcodeImageEnabled(false)
-                setOrientationLocked(true)
-            }.createScanIntent()
+            val intent = Intent(this, PairingQrScannerActivity::class.java).apply {
+                putExtra(PairingQrScannerActivity.EXTRA_ACCENT_COLOR, DynamicIslandService.accentColorArgb)
+            }
             startActivityForResult(intent, PAIRING_QR_REQUEST_CODE)
-        } catch (e: Exception) {
-            pendingQrResult = null
-            result.error("QR_SCANNER_UNAVAILABLE", e.message ?: "Leitor de QR Code indisponível.", null)
+        } catch (_: Exception) {
+            try {
+                val fallback = IntentIntegrator(this).apply {
+                    setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
+                    setPrompt("Aponte para o QR Code no U.L.T.R.O.N. Desktop")
+                    setBeepEnabled(false)
+                    setBarcodeImageEnabled(false)
+                    setOrientationLocked(true)
+                }.createScanIntent()
+                startActivityForResult(fallback, PAIRING_QR_REQUEST_CODE)
+            } catch (e: Exception) {
+                pendingQrResult = null
+                result.error("QR_SCANNER_UNAVAILABLE", e.message ?: "Leitor de QR Code indisponível.", null)
+            }
         }
     }
 
@@ -2265,55 +2737,86 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
         name: String,
         triggerAtMs: Long,
         intervalMinutes: Int,
-    ): Boolean {
+    ): Boolean = WorkflowAlarmReceiver.scheduleAlarm(this, flowId, name, triggerAtMs, intervalMinutes)
+
+    private fun cancelLocalWorkflowAlarm(flowId: Int): Boolean =
+        WorkflowAlarmReceiver.cancelAlarm(this, flowId)
+
+    private fun readInstalledPackageInfo(targetPkg: String): Map<String, Any?> {
         return try {
-            val alarmManager = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
-            val intent = Intent(this, WorkflowAlarmReceiver::class.java).apply {
-                action = WorkflowAlarmReceiver.ACTION_TRIGGER_WORKFLOW
-                putExtra(WorkflowAlarmReceiver.EXTRA_WORKFLOW_ID, flowId)
-                putExtra(WorkflowAlarmReceiver.EXTRA_WORKFLOW_NAME, name)
-            }
-            val pending = PendingIntent.getBroadcast(
-                this,
-                60_000 + flowId,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-            val safeTrigger = max(triggerAtMs, System.currentTimeMillis() + 1_000L)
-            if (intervalMinutes > 0) {
-                alarmManager.setRepeating(
-                    AlarmManager.RTC_WAKEUP,
-                    safeTrigger,
-                    intervalMinutes * 60_000L,
-                    pending,
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(
+                    targetPkg,
+                    PackageManager.PackageInfoFlags.of(0L),
                 )
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, safeTrigger, pending)
             } else {
-                alarmManager.set(AlarmManager.RTC_WAKEUP, safeTrigger, pending)
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(targetPkg, 0)
             }
-            true
-        } catch (_: Exception) {
-            false
+            val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+            val targetSig = readPackageSigningSha256(targetPkg)
+            val coreSig = readPackageSigningSha256(packageName)
+            mapOf(
+                "installed" to true,
+                "packageName" to targetPkg,
+                "versionName" to (info.versionName ?: ""),
+                "versionCode" to versionCode,
+                "signingSha256" to targetSig,
+                "sameSignatureAsCore" to (targetSig != null && coreSig != null && targetSig == coreSig),
+            )
+        } catch (_: Throwable) {
+            mapOf(
+                "installed" to false,
+                "packageName" to targetPkg,
+            )
         }
     }
 
-    private fun cancelLocalWorkflowAlarm(flowId: Int): Boolean {
+    private fun readPackageSigningSha256(targetPkg: String): String? {
         return try {
-            val alarmManager = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
-            val intent = Intent(this, WorkflowAlarmReceiver::class.java).apply {
-                action = WorkflowAlarmReceiver.ACTION_TRIGGER_WORKFLOW
+            val bytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    packageManager.getPackageInfo(
+                        targetPkg,
+                        PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    packageManager.getPackageInfo(targetPkg, PackageManager.GET_SIGNING_CERTIFICATES)
+                }
+                val signingInfo = pkgInfo.signingInfo
+                val sigs = if (signingInfo?.hasMultipleSigners() == true) {
+                    signingInfo.apkContentsSigners
+                } else {
+                    signingInfo?.signingCertificateHistory ?: signingInfo?.apkContentsSigners
+                }
+                sigs?.firstOrNull()?.toByteArray()
+            } else {
+                @Suppress("DEPRECATION")
+                val pkgInfo = packageManager.getPackageInfo(targetPkg, PackageManager.GET_SIGNATURES)
+                @Suppress("DEPRECATION")
+                pkgInfo.signatures?.firstOrNull()?.toByteArray()
             }
-            val pending = PendingIntent.getBroadcast(
-                this,
-                60_000 + flowId,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-            alarmManager.cancel(pending)
-            pending.cancel()
+            if (bytes == null) return null
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+            digest.joinToString("") { "%02x".format(it) }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun launchExternalPackage(targetPkg: String): Boolean {
+        return try {
+            val launchIntent = packageManager.getLaunchIntentForPackage(targetPkg) ?: return false
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(launchIntent)
             true
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
     }

@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -6,6 +7,9 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import '../ai/local_unit_converter.dart';
+import '../ai/profile_registry.dart';
+import '../ai/sfx_event.dart';
 import '../core/security/action_gate.dart';
 import '../core/security/auth_gate.dart';
 import '../models/assistant_persona.dart';
@@ -20,12 +24,15 @@ import 'music_curator_service.dart';
 import 'obsidian_service.dart';
 import 'opengym_service.dart';
 import 'reminder_service.dart';
+import 'shizuku_bridge_service.dart';
 import 'skill_bridge_service.dart';
 import 'speech_text.dart';
 import 'spotify_service.dart';
 import 'vault_search_service.dart';
 import 'web_info_service.dart';
 import 'workflow_scheduler_service.dart';
+
+export '../ai/sfx_event.dart';
 
 class DeviceStatus {
   const DeviceStatus({
@@ -95,6 +102,31 @@ class DeviceStatus {
         '• Lanterna: $torch\n'
         '• Conectividade: $net';
   }
+}
+
+class SystemToggleResult {
+  const SystemToggleResult({
+    required this.status,
+    required this.confirmed,
+    required this.currentEnabled,
+    required this.method,
+    required this.detail,
+  });
+
+  factory SystemToggleResult.fromMap(Map<Object?, Object?> map) =>
+      SystemToggleResult(
+        status: (map['status'] as String?) ?? 'failed',
+        confirmed: map['confirmed'] == true,
+        currentEnabled: map['currentEnabled'] == true,
+        method: (map['method'] as String?) ?? 'none',
+        detail: (map['detail'] as String?) ?? '',
+      );
+
+  final String status;
+  final bool confirmed;
+  final bool currentEnabled;
+  final String method;
+  final String detail;
 }
 
 class DeviceActionResult {
@@ -377,7 +409,10 @@ class BackgroundConversationTurn {
       BackgroundConversationTurn(
         userText: (map['userText'] as String? ?? '').trim(),
         assistantText: (map['assistantText'] as String? ?? '').trim(),
-        senderLabel: (map['senderLabel'] as String? ?? 'U.L.T.R.O.N.').trim(),
+        senderLabel: (map['senderLabel'] as String? ??
+                ProfileRegistry.forWakeProfile(WakeWord.activeProfile)
+                    .displayName)
+            .trim(),
         userTimestamp: DateTime.fromMillisecondsSinceEpoch(
           (map['userTimestampMs'] as num?)?.toInt() ??
               DateTime.now().millisecondsSinceEpoch,
@@ -428,6 +463,7 @@ class VisionAttachment {
 class DeviceControlService {
   DeviceControlService({
     MethodChannel? channel,
+    MethodChannel? sfxChannel,
     FlutterSecureStorage? storage,
     this.obsidianProvider,
     this.vaultSearchProvider,
@@ -439,15 +475,23 @@ class DeviceControlService {
     this.headsetHandoffProvider,
     this.desktopPairingProvider,
     this.fileUtilitiesProvider,
+    this.shizukuProvider,
     this.authGate,
     this.onRequestElevation,
     this.onProgressSpeak,
     this.actionGate = const ActionGate(),
   })  : _channel = channel ??
             const MethodChannel('com.viniciusnpaula.ultron_mobile/device'),
+        _sfxChannel = sfxChannel ??
+            const MethodChannel('com.viniciusnpaula.ultron_mobile/sfx'),
         _storage = storage ?? const FlutterSecureStorage();
 
+  static const String vaultIntentAction =
+      'com.viniciusnpaula.ultron_vault.ACTION_OPEN_VAULT';
+  static const String vaultTargetPackage = 'com.viniciusnpaula.ultron_vault';
+
   final MethodChannel _channel;
+  final MethodChannel _sfxChannel;
   final FlutterSecureStorage _storage;
   final Future<ObsidianService> Function()? obsidianProvider;
   final Future<VaultSearchService> Function()? vaultSearchProvider;
@@ -459,6 +503,7 @@ class DeviceControlService {
   final HeadsetHandoffService Function()? headsetHandoffProvider;
   final DesktopPairingService Function()? desktopPairingProvider;
   final FileUtilitiesService Function()? fileUtilitiesProvider;
+  final ShizukuBridgeService Function()? shizukuProvider;
   final AuthGate? authGate;
   final Future<bool> Function(AccessLevel requiredLevel, String reason)?
       onRequestElevation;
@@ -482,13 +527,17 @@ class DeviceControlService {
     VoidCallback? onStopSpeakingRequested,
     VoidCallback? onUrgentNotificationDetected,
     VoidCallback? onTriageConfigChanged,
+    void Function(String action)? onIslandQuickAction,
+    void Function(String confirmId, bool approved)? onIslandConfirmationResult,
+    void Function(int flowId, String summary)? onWorkflowExecutedNatively,
   }) {
     _channel.setMethodCallHandler((call) async {
       switch (call.method) {
         case 'onFlipToShush':
           onFlip?.call();
         case 'onWakeWordDetected':
-          final phrase = (call.arguments as String?) ?? 'Ultron';
+          final phrase =
+              (call.arguments as String?) ?? WakeWord.activeProfile.label;
           onWakeWord?.call(phrase);
         case 'onSpeechPartial':
           final partial = (call.arguments as String?) ?? '';
@@ -510,6 +559,13 @@ class DeviceControlService {
           if (flowId > 0) {
             onWorkflowTriggered?.call(flowId);
           }
+        case 'onWorkflowExecutedNatively':
+          final map = call.arguments as Map<Object?, Object?>?;
+          final flowId = (map?['flowId'] as num?)?.toInt() ?? 0;
+          final summary = (map?['summary'] as String?)?.trim() ?? '';
+          if (flowId > 0 && summary.isNotEmpty) {
+            onWorkflowExecutedNatively?.call(flowId, summary);
+          }
         case 'onSpotifyCallbackUriReceived':
           final uri = (call.arguments as String?) ?? '';
           if (uri.isNotEmpty) {
@@ -525,6 +581,18 @@ class DeviceControlService {
           onUrgentNotificationDetected?.call();
         case 'onTriageConfigChanged':
           onTriageConfigChanged?.call();
+        case 'onIslandQuickAction':
+          final action = (call.arguments as String?)?.trim() ?? '';
+          if (action.isNotEmpty) {
+            onIslandQuickAction?.call(action);
+          }
+        case 'onIslandConfirmationResult':
+          final map = call.arguments as Map<Object?, Object?>?;
+          final confirmId = (map?['confirmId'] as String?) ?? '';
+          final approved = map?['approved'] == true;
+          if (confirmId.isNotEmpty) {
+            onIslandConfirmationResult?.call(confirmId, approved);
+          }
       }
       return null;
     });
@@ -549,11 +617,13 @@ class DeviceControlService {
   Future<void> notifyBackgroundResponseReady({
     required String title,
     required String body,
+    bool silent = false,
   }) async {
     try {
       await _channel.invokeMethod<bool>('notifyBackgroundResponseReady', {
         'title': title,
         'body': body,
+        'silent': silent,
       });
     } catch (_) {}
   }
@@ -905,6 +975,15 @@ class DeviceControlService {
       ? desktopPairingProvider!()
       : DesktopPairingService(storage: _storage);
 
+  DesktopConnectionStatus? _lastKnownDesktopStatus;
+
+  DesktopConnectionStatus? get lastKnownDesktopStatus =>
+      _lastKnownDesktopStatus;
+
+  void updateKnownDesktopStatus(DesktopConnectionStatus status) {
+    _lastKnownDesktopStatus = status;
+  }
+
   Future<bool> _hasDesktopPairedSafe() async {
     try {
       return (await _getDesktopPairing().loadPairing()) != null;
@@ -1010,6 +1089,13 @@ class DeviceControlService {
       command: upper,
       args: args,
       confirm: (_) async => true,
+    );
+    unawaited(
+      showDynamicIslandTool(
+        kind: 'pc',
+        title: 'PC: $upper',
+        detail: argPreview.isNotEmpty ? argPreview : 'Enviando comando ao Desktop...',
+      ),
     );
     await recordAudit(
       actor: actor,
@@ -1228,6 +1314,19 @@ class DeviceControlService {
       }
     } catch (_) {}
 
+    try {
+      final cfg = await _getDesktopPairing().loadPairing();
+      final known = _lastKnownDesktopStatus;
+      final pcStatusLine = cfg == null
+          ? 'Nenhum PC pareado/conectado no momento. Se o usuário pedir ações no PC, oriente-o a parear via /desktop (QR Code).'
+          : (known != null && known.state == DesktopConnectionState.online)
+              ? 'PC pareado E ONLINE em ${cfg.baseUrl} (${known.latencyMs ?? '-'}ms).'
+              : (known != null && known.state == DesktopConnectionState.offline)
+                  ? 'PC pareado em ${cfg.baseUrl}, porém OFFLINE/INACESSÍVEL na última checagem (${known.detail}).'
+                  : 'PC pareado em ${cfg.baseUrl} (conectividade em verificação).';
+      sections.add('=== PONTE DESKTOP (PC) ===\n$pcStatusLine');
+    } catch (_) {}
+
     return sections.join('\n\n');
   }
 
@@ -1402,6 +1501,8 @@ Sempre que o usuário pedir para realizar uma ação no celular (ler mensagens, 
 - Ligar lanterna/flash: [ACTION:TORCH_ON]
 - Desligar lanterna/flash: [ACTION:TORCH_OFF]
 - Alternar lanterna: [ACTION:TORCH_TOGGLE]
+- Ligar/Desligar/Alternar Bluetooth: [ACTION:BLUETOOTH_ON], [ACTION:BLUETOOTH_OFF], [ACTION:BLUETOOTH_TOGGLE]
+- Modo de toque do celular (silencioso, vibrar, normal): [ACTION:RINGER_SILENT], [ACTION:RINGER_VIBRATE], [ACTION:RINGER_NORMAL]
 - Definir volume (0 a 100): [ACTION:VOLUME_SET:80]
 - Aumentar volume: [ACTION:VOLUME_UP]
 - Diminuir volume: [ACTION:VOLUME_DOWN]
@@ -1434,8 +1535,10 @@ Sempre que o usuário pedir para realizar uma ação no celular (ler mensagens, 
 - Criar lembrete persistente com alarme local: [ACTION:REMINDER_CREATE:daqui 30 minutos:Tomar água]
 - Listar lembretes pendentes: [ACTION:REMINDER_LIST]
 - Cancelar lembrete por ID ou título: [ACTION:REMINDER_CANCEL:1]
-- Fluxos Dinâmicos Agendados (encadeando ações/skills com AuthGate):
-  * Criar fluxo: [ACTION:FLOW_CREATE:rotina_manha|TORCH_OFF -> VOLUME_SET:40|diario 07:00]
+- Fluxos Dinâmicos e Ações Agendadas (encadeando ações/skills com execução em 2º plano via AlarmManager e AuthGate):
+  * Quando o usuário pedir para agendar uma ação em um horário (ex: "às 14 horas desligue o bluetooth", "todo dia às 22h silencie o celular"), use FLOW_CREATE:
+    [ACTION:FLOW_CREATE:desligar_bluetooth_14h|[ACTION:BLUETOOTH_OFF]|14:00]
+  * Criar fluxo genérico: [ACTION:FLOW_CREATE:rotina_manha|TORCH_OFF -> VOLUME_SET:40|diario 07:00]
   * Listar fluxos: [ACTION:FLOW_LIST]
   * Executar fluxo: [ACTION:FLOW_RUN:rotina_manha]
   * Agendar fluxo: [ACTION:FLOW_SCHEDULE:rotina_manha:a cada 60m]
@@ -1478,6 +1581,152 @@ Sempre que o usuário pedir para realizar uma ação no celular (ler mensagens, 
   Future<bool> toggleTorch() async {
     final res = await _channel.invokeMethod<bool>('toggleTorch');
     return res ?? false;
+  }
+
+  Future<SystemToggleResult> setBluetooth(bool enabled) async {
+    final raw = await _channel.invokeMethod<Object?>(
+      'setBluetooth',
+      {'enabled': enabled},
+    );
+    if (raw is Map<Object?, Object?>) {
+      return SystemToggleResult.fromMap(raw);
+    }
+    if (raw is bool) {
+      return SystemToggleResult(
+        status: 'confirmed',
+        confirmed: true,
+        currentEnabled: raw,
+        method: 'channel_bool',
+        detail: raw ? 'Bluetooth ligado.' : 'Bluetooth desligado.',
+      );
+    }
+    return const SystemToggleResult(
+      status: 'failed',
+      confirmed: false,
+      currentEnabled: false,
+      method: 'none',
+      detail: 'Canal nativo indisponível para controlar o Bluetooth.',
+    );
+  }
+
+  Future<SystemToggleResult> toggleBluetooth() async {
+    final raw = await _channel.invokeMethod<Object?>('toggleBluetooth');
+    if (raw is Map<Object?, Object?>) {
+      return SystemToggleResult.fromMap(raw);
+    }
+    if (raw is bool) {
+      return SystemToggleResult(
+        status: 'confirmed',
+        confirmed: true,
+        currentEnabled: raw,
+        method: 'channel_bool',
+        detail: raw ? 'Bluetooth ligado.' : 'Bluetooth desligado.',
+      );
+    }
+    return const SystemToggleResult(
+      status: 'failed',
+      confirmed: false,
+      currentEnabled: false,
+      method: 'none',
+      detail: 'Canal nativo indisponível para alternar o Bluetooth.',
+    );
+  }
+
+  Future<({bool confirmed, String mode, String detail})> setRingerMode(
+    String mode,
+  ) async {
+    final raw = await _channel.invokeMethod<Object?>(
+      'setRingerMode',
+      {'mode': mode},
+    );
+    if (raw is Map<Object?, Object?>) {
+      return (
+        confirmed: raw['confirmed'] == true,
+        mode: (raw['mode'] as String?) ?? mode.toUpperCase(),
+        detail: (raw['detail'] as String?) ?? 'Modo de som atualizado.',
+      );
+    }
+    return (
+      confirmed: false,
+      mode: mode.toUpperCase(),
+      detail: 'Canal nativo indisponível para ajustar o modo de som.',
+    );
+  }
+
+  Future<bool> isAccessibilityAutomationEnabled() async {
+    try {
+      return (await _channel.invokeMethod<bool>(
+            'isAccessibilityAutomationEnabled',
+          )) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> openAccessibilitySettings() async {
+    try {
+      return (await _channel.invokeMethod<bool>(
+            'openAccessibilitySettings',
+          )) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> disableCoreAccessibility() async {
+    try {
+      return (await _channel.invokeMethod<bool>(
+            'disableCoreAccessibility',
+          )) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<Map<String, dynamic>> getBankSafeStatus() async {
+    try {
+      final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
+        'getBankSafeStatus',
+      );
+      if (raw == null) return const {};
+      return raw.map((k, v) => MapEntry(k.toString(), v));
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  Future<Map<String, dynamic>> setBankSafeMode(bool enabled) async {
+    try {
+      final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
+        'setBankSafeMode',
+        {'enabled': enabled},
+      );
+      if (raw == null) return const {};
+      return raw.map((k, v) => MapEntry(k.toString(), v));
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  Future<bool> canScheduleExactAlarms() async {
+    try {
+      return (await _channel.invokeMethod<bool>('canScheduleExactAlarms')) ??
+          true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  Future<bool> openExactAlarmSettings() async {
+    try {
+      return (await _channel.invokeMethod<bool>('openExactAlarmSettings')) ??
+          false;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<DeviceStatus> getStatus() async {
@@ -1689,11 +1938,15 @@ Sempre que o usuário pedir para realizar uma ação no celular (ler mensagens, 
         caseSensitive: false,
       ),
       RegExp(
-        r'^(?:ligar|liga|telefonar|telefona)\s+(?:(?:pelo|no|via|por)\s+(?:whatsapp|whats|zap|wpp|telefone|celular|chip)\s+)?(?:para\s+(?:(?:o|a)\s+)?|pro\s+|pra\s+)(.+)$',
+        r'^(?:ligar|liga|ligue|telefonar|telefona|telefone)\s+(?:(?:pelo|no|via|por)\s+(?:whatsapp|whats|zap|wpp|telefone|celular|chip)\s+)?(?:para\s+(?:(?:o|a)\s+)?|pro\s+|pra\s+)(.+)$',
         caseSensitive: false,
       ),
       RegExp(
-        r'^(?:chamar|chama)\s+(?:(?:o|a)\s+)?(.+?)\s+(?:pelo|no|via|por)\s+(?:whatsapp|whats|zap|wpp|telefone|celular)(?:\s+(?:em|por)\s+v[ií]deo)?$',
+        r'^(?:chamar|chama|chame)\s+(?:(?:para\s+(?:(?:o|a)\s+)?|pro\s+|pra\s+|(?:o|a)\s+))?(.+?)\s+(?:pelo|no|via|por)\s+(?:whatsapp|whats|zap|wpp|telefone|celular)(?:\s+(?:em|por)\s+v[ií]deo)?$',
+        caseSensitive: false,
+      ),
+      RegExp(
+        r'^(?:chamar|chama|chame)\s+(?:para\s+(?:(?:o|a)\s+)?|pro\s+|pra\s+|(?:o|a)\s+)(.+)$',
         caseSensitive: false,
       ),
     ];
@@ -2140,6 +2393,25 @@ Sempre que o usuário pedir para realizar uma ação no celular (ler mensagens, 
     return svc.deleteFlow(nameOrId);
   }
 
+  /// Pausa ou reativa um fluxo/ação agendada sem removê-lo do histórico.
+  Future<WorkflowDefinition> setWorkflowEnabled(
+    String nameOrId,
+    bool enabled,
+  ) async {
+    final svc = await _getWorkflowSchedulerOrNull();
+    if (svc == null) {
+      throw StateError('Agendador de fluxos indisponível neste ambiente.');
+    }
+    return svc.setFlowEnabled(nameOrId, enabled);
+  }
+
+  /// Reagenda no AlarmManager nativo os fluxos habilitados futuros após inicialização do app.
+  Future<int> reschedulePendingWorkflowAlarms() async {
+    final svc = await _getWorkflowSchedulerOrNull();
+    if (svc == null) return 0;
+    return svc.reschedulePendingAlarms();
+  }
+
   /// FLOW_RUN: Executa um fluxo validando cada passo pelo `AuthGate` e `ActionGate`.
   Future<WorkflowExecutionResult> runWorkflow(
     String nameOrId, {
@@ -2459,16 +2731,154 @@ Sempre que o usuário pedir para realizar uma ação no celular (ler mensagens, 
     }
   }
 
+  Future<void> syncUnlocksToDesktop(Map<String, dynamic> stateJson) async {
+    try {
+      await sendDesktopBridgeCommand(
+        command: 'SYNC_UNLOCKS',
+        args: stateJson,
+        actor: 'synthesis_sync',
+        skipLocalConfirm: true,
+      );
+    } catch (_) {}
+  }
+
+  /// Aciona a rota nativa Android WebView (`VisionFusionActivity`) carregando
+  /// `assets/cinematics/vision_fusion.html`. Retorna `false` se o canal nativo
+  /// não estiver disponível (permitindo fallback Flutter nativo).
+  Future<bool> playVisionFusionCinematic() async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('playVisionFusionCinematic');
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> syncFocusIsland({
+    required String profileId,
+    required int accentColor,
+    required String state,
+    required String activeLabel,
+  }) async {
+    try {
+      await _channel.invokeMethod<bool>('syncFocusIsland', {
+        'profileId': profileId,
+        'accentColor': accentColor,
+        'state': state,
+        'activeLabel': activeLabel,
+      });
+    } catch (_) {}
+  }
+
   Future<void> updateDynamicIslandState({
     required String mode,
     String title = '',
     String detail = '',
+    String tool = '',
+    bool actionable = false,
   }) async {
     try {
       await _channel.invokeMethod<bool>('updateDynamicIslandState', {
         'mode': mode,
         'title': title,
         'detail': detail,
+        if (tool.isNotEmpty) 'tool': tool,
+        if (actionable) 'actionable': true,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> updateDynamicIslandRms(double rms) async {
+    try {
+      await _channel.invokeMethod<bool>('updateDynamicIslandRms', {
+        'rms': rms.clamp(0.0, 1.0),
+      });
+    } catch (_) {}
+  }
+
+  Future<void> updateDynamicIslandTranscript(String transcript) async {
+    if (transcript.trim().isEmpty) return;
+    try {
+      await _channel.invokeMethod<bool>('updateDynamicIslandTranscript', {
+        'transcript': transcript.trim(),
+      });
+    } catch (_) {}
+  }
+
+  Future<void> updateDynamicIslandMeta({
+    String? lastReply,
+    String? aiProvider,
+    String? pcStatus,
+  }) async {
+    try {
+      await _channel.invokeMethod<bool>('updateDynamicIslandMeta', {
+        if (lastReply != null) 'lastReply': lastReply,
+        if (aiProvider != null) 'aiProvider': aiProvider,
+        if (pcStatus != null) 'pcStatus': pcStatus,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> showDynamicIslandTool({
+    required String kind,
+    required String title,
+    String detail = '',
+  }) async {
+    try {
+      await _channel.invokeMethod<bool>('showDynamicIslandTool', {
+        'kind': kind,
+        'title': title,
+        'detail': detail,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> showDynamicIslandDone({
+    String title = 'Concluído',
+    String detail = '',
+  }) async {
+    try {
+      await _channel.invokeMethod<bool>('showDynamicIslandDone', {
+        'title': title,
+        'detail': detail,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> showDynamicIslandBlocked({
+    String title = 'Bloqueado',
+    String detail = 'Restrição de segurança',
+  }) async {
+    try {
+      await _channel.invokeMethod<bool>('showDynamicIslandBlocked', {
+        'title': title,
+        'detail': detail,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> requestDynamicIslandConfirmation({
+    required String confirmId,
+    required String title,
+    required String detail,
+    bool critical = false,
+    bool requiresBiometric = false,
+  }) async {
+    try {
+      await _channel.invokeMethod<bool>('requestDynamicIslandConfirmation', {
+        'confirmId': confirmId,
+        'title': title,
+        'detail': detail,
+        'critical': critical,
+        'requiresBiometric': requiresBiometric,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> dismissDynamicIslandConfirmation([String? confirmId]) async {
+    try {
+      await _channel.invokeMethod<bool>('dismissDynamicIslandConfirmation', {
+        if (confirmId != null) 'confirmId': confirmId,
       });
     } catch (_) {}
   }
@@ -2506,6 +2916,21 @@ Sempre que o usuário pedir para realizar uma ação no celular (ler mensagens, 
     try {
       final raw = await _channel
           .invokeMethod<Map<Object?, Object?>>('resetDynamicIslandConfig');
+      if (raw == null) return const <String, dynamic>{};
+      return raw.map((k, v) => MapEntry('$k', v));
+    } catch (_) {
+      return const <String, dynamic>{};
+    }
+  }
+
+  Future<Map<String, dynamic>> setDynamicIslandHideOnVideo(
+    bool enabled,
+  ) async {
+    try {
+      final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
+        'setDynamicIslandHideOnVideo',
+        {'enabled': enabled},
+      );
       if (raw == null) return const <String, dynamic>{};
       return raw.map((k, v) => MapEntry('$k', v));
     } catch (_) {
@@ -2772,6 +3197,101 @@ Sempre que o usuário pedir para realizar uma ação no celular (ler mensagens, 
     return res ?? text;
   }
 
+  /// Toca o chime curto nativo confirmando que a palavra de ativação foi reconhecida.
+  Future<bool> playWakeConfirmationSound() async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('playWakeConfirmationSound');
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Toca um dos 13 avisos sonoros táticos do Contract 2 (offline, PCM 24kHz).
+  Future<bool> playSoundCue(
+    String cue, {
+    bool bypassDiscreet = false,
+  }) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('playSoundCue', {
+        'cue': cue,
+        'bypassDiscreet': bypassDiscreet,
+      });
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Dispara um dos 13 [SfxEvent] canônicos do Contrato 2 respeitando o Modo Discreto
+  /// e o banco de timbre ativo (`sfxBank`).
+  Future<bool> playSfxEvent(
+    SfxEvent event, {
+    String? sfxBank,
+    bool bypassDiscreet = false,
+    bool discreetMode = false,
+    double volume = 1.0,
+  }) async {
+    if (!bypassDiscreet && discreetMode) {
+      return false;
+    }
+    final activeSpec = ProfileRegistry.forWakeProfile(WakeWord.activeProfile);
+    final candidateBank = (sfxBank ?? '').trim();
+    final effectiveBank = ProfileRegistry.allowedVaultSfxBanks.contains(candidateBank)
+        ? candidateBank
+        : activeSpec.sfxBank.bankId;
+    try {
+      final ok = await _sfxChannel.invokeMethod<bool>('playSfx', <String, dynamic>{
+        'event': event.snakeId,
+        'cue': event.snakeId,
+        'sfxBank': effectiveBank,
+        'bypassDiscreet': bypassDiscreet,
+        'volume': volume.clamp(0.0, 1.0),
+      });
+      if (ok != null) return ok;
+    } on MissingPluginException {
+      // Fallback para o canal legado /device quando /sfx não estiver registrado.
+    } catch (_) {}
+    return playSoundCue(event.snakeId, bypassDiscreet: bypassDiscreet);
+  }
+
+  /// Wrapper unidirecional Core -> Plugin Cofre (`com.viniciusnpaula.ultron_vault`)
+  /// conforme Contrato 4: envia EXCLUSIVAMENTE `primaryHex`, `sfxBank` e `discreetMode`.
+  Future<bool> openVaultPlugin({
+    required String primaryHex,
+    required String sfxBank,
+    required bool discreetMode,
+  }) async {
+    final activeSpec = ProfileRegistry.forWakeProfile(WakeWord.activeProfile);
+    final safeHex = ProfileRegistry.allowedVaultPrimaryHexes.contains(primaryHex)
+        ? primaryHex
+        : activeSpec.primaryHex;
+    final safeBank = ProfileRegistry.allowedVaultSfxBanks.contains(sfxBank)
+        ? sfxBank
+        : activeSpec.sfxBank.bankId;
+    try {
+      final ok = await _channel.invokeMethod<bool>(
+        'openVaultPlugin',
+        <String, dynamic>{
+          'primaryHex': safeHex,
+          'sfxBank': safeBank,
+          'discreetMode': discreetMode,
+        },
+      );
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Solicita ou libera o Audio Focus transitório (`MAY_DUCK`) para abaixar músicas
+  /// em segundo plano enquanto o operador fala com o U.L.T.R.O.N.
+  Future<void> setAudioDucking(bool active) async {
+    try {
+      await _channel.invokeMethod<bool>('setAudioDucking', {'active': active});
+    } catch (_) {}
+  }
+
   /// Sincroniza com o serviço nativo em 2º plano (criptografado no Keystore) as
   /// credenciais de STT não-Google, IA e Fish Audio para responder com app fechado.
   Future<void> syncBackgroundVoiceConfig({
@@ -2790,6 +3310,7 @@ Sempre que o usuário pedir para realizar uma ação no celular (ler mensagens, 
     required bool whisperMode,
     String? wakeWordProfile,
     List<Map<String, String>>? recentHistory,
+    List<Map<String, String>>? aiProviders,
   }) async {
     try {
       await _channel.invokeMethod<bool>('syncBackgroundVoiceConfig', {
@@ -2808,6 +3329,7 @@ Sempre que o usuário pedir para realizar uma ação no celular (ler mensagens, 
         'whisperMode': whisperMode,
         'wakeWordProfile': wakeWordProfile ?? WakeWord.activeProfile.id,
         if (recentHistory != null) 'recentHistory': recentHistory,
+        if (aiProviders != null) 'aiProviders': aiProviders,
       });
     } catch (_) {}
   }
@@ -2877,14 +3399,107 @@ Sempre que o usuário pedir para realizar uma ação no celular (ler mensagens, 
     if (text.isEmpty) return null;
     final lower = text.toLowerCase();
 
-    // Frases compostas / multi-intenção seguem para a IA executar todas as ações com contexto.
-    if (RegExp(
-      r'\b(?:e\s+(?:tamb[eé]m|depois|j[aá]|me|liga|desliga|abre|abra|aumenta|diminui|abaixa|pausa|toca|coloca|bota|manda|envia|v[eê]|veja|leia)|ent[aã]o|mas\s|antes\s+de|depois\s+de)\b',
-    ).hasMatch(lower)) {
-      return null;
-    }
-
     try {
+      // 0. Modo Banco / Blindagem Antifraude (com 1 comando)
+      if (RegExp(
+        r'^(?:(?:ativar|ligar|entrar\s+no)\s+)?modo\s+banco[!.]*$',
+        caseSensitive: false,
+      ).hasMatch(lower)) {
+        final st = await setBankSafeMode(true);
+        final companionOn = st['companionAccessibilityEnabled'] == true;
+        final extra = companionOn
+            ? '\n⚠️ A Acessibilidade do plugin **ULTRON Dynamic islands** também está ativa no Android. '
+                'Se o aplicativo do banco continuar exigindo, toque para abrir Acessibilidade e desative-a temporariamente.'
+            : '';
+        return DeviceActionResult(
+          handled: true,
+          message:
+              '🏦 Modo Banco ativado: Orbe Flutuante, Ilha Dinâmica e Acessibilidade do U.L.T.R.O.N. desativados temporariamente (Eco-VAD preservado).$extra',
+          speakText: companionOn
+              ? 'Modo banco ativado. Overlays do núcleo desligados; desative a acessibilidade do Dynamic islands se o banco pedir.'
+              : 'Modo banco ativado. Overlays e acessibilidade desligados para abrir seu banco.',
+        );
+      }
+      if (RegExp(
+        r'^(?:desativar|desligar|sair\s+do)\s+modo\s+banco[!.]*$',
+        caseSensitive: false,
+      ).hasMatch(lower)) {
+        await setBankSafeMode(false);
+        return const DeviceActionResult(
+          handled: true,
+          message:
+              '🛡️ Modo Banco desativado: Orbe e Ilha Dinâmica restaurados conforme configuração anterior.',
+          speakText: 'Modo banco desativado. Sobreposições restauradas.',
+        );
+      }
+
+      // 00. Agendamento natural de ações no aparelho (ex.: "às 14 horas desligue o bluetooth")
+      // Avaliado antes da guarda de múltiplas cláusulas e antes dos comandos imediatos!
+      final scheduledDraft =
+          WorkflowSchedulerService.parseNaturalScheduledAction(text);
+      if (scheduledDraft != null) {
+        final sim = actionGate.simulate(
+          '[ACTION:FLOW_CREATE:${scheduledDraft.flowName}|${scheduledDraft.stepsPayload}|${scheduledDraft.scheduleSpec}]',
+        );
+        final allowed = await authorizeAction(
+          sim,
+          confirmAction: confirmAction ?? (_) async => true,
+        );
+        if (!allowed) {
+          return const DeviceActionResult(
+            handled: true,
+            message:
+                '🚫 Agendamento cancelado ou bloqueado pelo Action Gate.',
+            speakText: 'Agendamento bloqueado.',
+          );
+        }
+
+        final created = await createWorkflow(
+          name: scheduledDraft.flowName,
+          stepsPayload: scheduledDraft.stepsPayload,
+          scheduleSpec: scheduledDraft.scheduleSpec,
+        );
+        await recordAudit(
+          actor: 'OPERATOR',
+          action: 'FLOW_CREATE',
+          target: created.name,
+          status: 'EXECUTED',
+          detail: '${created.stepsPayload} [${created.formattedNextRun}]',
+        );
+
+        final hints = <String>[];
+        if (scheduledDraft.stepsPayload.contains('BLUETOOTH_')) {
+          final a11yOk = await isAccessibilityAutomationEnabled();
+          if (!a11yOk) {
+            hints.add(
+              '💡 Dica Android 13+: ative "Acessibilidade do U.L.T.R.O.N." na aba Automação para alternar o Bluetooth sem precisar confirmar manualmente.',
+            );
+          }
+        }
+        final exactOk = await canScheduleExactAlarms();
+        if (!exactOk) {
+          hints.add(
+            '⏰ Permissão "Alarmes e lembretes" não liberada: o Android pode atrasar alguns minutos; libere na aba Automação para precisão exata.',
+          );
+        }
+
+        final hintSuffix = hints.isEmpty ? '' : '\n${hints.join('\n')}';
+        return DeviceActionResult(
+          handled: true,
+          message:
+              '⏰ Ação agendada [#${created.id}]: ${scheduledDraft.actionSummary}\n• Disparo: ${created.formattedNextRun}$hintSuffix',
+          speakText:
+              'Ação agendada para ${created.formattedNextRun}: ${scheduledDraft.actionSummary.replaceAll(RegExp(r'[^\w\sÀ-ú:%]'), '')}.',
+        );
+      }
+
+      // Frases compostas / multi-intenção seguem para a IA executar todas as ações com contexto.
+      if (RegExp(
+        r'\b(?:e\s+(?:tamb[eé]m|depois|j[aá]|me|liga|desliga|abre|abra|aumenta|diminui|abaixa|pausa|toca|coloca|bota|manda|envia|v[eê]|veja|leia)|ent[aã]o|mas\s|antes\s+de|depois\s+de)\b',
+      ).hasMatch(lower)) {
+        return null;
+      }
+
       // 0. Atalhos locais Zero-LLM (hora local, data, clima/temperatura, notícias e temperatura do PC)
       if (RegExp(
         r'^(?:que\s+horas?\s+s[aã]o|qual\s+(?:[eé]\s+)?a\s+hora|me\s+(?:diz|fala|informe)\s+as?\s+horas?|horas?\s+agora|que\s+hora\s+[eé]\s+agora)\??$',
@@ -3023,6 +3638,66 @@ Sempre que o usuário pedir para realizar uma ação no celular (ler mensagens, 
       ).hasMatch(lower)) {
         return await executeOpenGymCommand('importar');
       }
+
+      // 0C. Conversões rápidas locais de unidades e Lei de Ohm (Zero-LLM)
+      final unitConv = LocalUnitConverter.tryConvert(text);
+      if (unitConv != null) {
+        return DeviceActionResult(
+          handled: true,
+          message: unitConv.display,
+          speakText: unitConv.spoken,
+        );
+      }
+
+      // 0D. Ações locais privilegiadas via Shizuku (Zero-LLM)
+      final shizukuCmd = ShizukuBridgeService.parseVoiceSystemCommand(text);
+      if (shizukuCmd != null) {
+        final shizuku = shizukuProvider != null
+            ? shizukuProvider!()
+            : ShizukuBridgeService(channel: _channel);
+        if (shizukuCmd.kind == 'force_stop') {
+          final sim = actionGate.simulate(
+            '[ACTION:SHIZUKU_FORCE_STOP:${shizukuCmd.packageOrApp}]',
+          );
+          final allowed = await authorizeAction(
+            sim,
+            confirmAction: confirmAction ?? (_) async => true,
+          );
+          if (!allowed) {
+            return const DeviceActionResult(
+              handled: true,
+              message: '🚫 Encerramento de processo cancelado no Action Gate.',
+              speakText: 'Ação cancelada.',
+            );
+          }
+        }
+        final ShizukuActionResult sRes;
+        switch (shizukuCmd.kind) {
+          case 'rotation_lock':
+            sRes = await shizuku.setRotationLocked(shizukuCmd.enabled);
+          case 'mute_notifications':
+            sRes = await shizuku.setAppNotificationsMuted(
+              packageOrApp: shizukuCmd.packageOrApp,
+              muted: shizukuCmd.enabled,
+            );
+          case 'force_stop':
+            sRes = await shizuku.forceStopPackage(shizukuCmd.packageOrApp);
+          case 'wifi':
+            sRes = await shizuku.setWifiEnabled(shizukuCmd.enabled);
+          case 'bluetooth':
+            sRes = await shizuku.setBluetoothEnabled(shizukuCmd.enabled);
+          default:
+            sRes = const ShizukuActionResult(
+              success: false,
+              message: 'Comando Shizuku não reconhecido.',
+            );
+        }
+        return DeviceActionResult(
+          handled: true,
+          message: sRes.success ? '⚡ ${sRes.message}' : '⚠️ ${sRes.message}',
+          speakText: sRes.message,
+        );
+      }
       if (RegExp(
         r'^(?:resumo|prs?|recordes?|treinos?)\s+(?:do\s+)?open\s*gym$',
       ).hasMatch(lower)) {
@@ -3077,6 +3752,68 @@ Sempre que o usuário pedir para realizar uma ação no celular (ler mensagens, 
           handled: true,
           message: '🔦 Lanterna alternada: ${on ? 'LIGADA' : 'DESLIGADA'}.',
           speakText: on ? 'Lanterna ligada.' : 'Lanterna desligada.',
+        );
+      }
+
+      // 1B. Bluetooth & Modo de Som (imediato, com retorno honesto)
+      if (RegExp(
+        r'\b(ligar|ativar|liga|ativa)\b.*\bbluetooth\b|\bbluetooth\s+(on|ligar)\b',
+      ).hasMatch(lower)) {
+        final bt = await setBluetooth(true);
+        return DeviceActionResult(
+          handled: true,
+          message: bt.confirmed ? '🦷 ${bt.detail}' : '⚠️ ${bt.detail}',
+          speakText: bt.detail,
+        );
+      }
+      if (RegExp(
+        r'\b(desligar|desativar|desliga|desativa)\b.*\bbluetooth\b|\bbluetooth\s+(off|desligar)\b',
+      ).hasMatch(lower)) {
+        final bt = await setBluetooth(false);
+        return DeviceActionResult(
+          handled: true,
+          message: bt.confirmed ? '🦷 ${bt.detail}' : '⚠️ ${bt.detail}',
+          speakText: bt.detail,
+        );
+      }
+      if (RegExp(
+        r'^(?:alternar|trocar)\s+(?:o\s+)?bluetooth$',
+      ).hasMatch(lower)) {
+        final bt = await toggleBluetooth();
+        return DeviceActionResult(
+          handled: true,
+          message: bt.confirmed ? '🦷 ${bt.detail}' : '⚠️ ${bt.detail}',
+          speakText: bt.detail,
+        );
+      }
+      if (RegExp(
+        r'^(?:colocar\s+(?:o\s+celular\s+)?no\s+|ativar\s+(?:o\s+)?)?(?:modo\s+silencioso|silenciar(?:\s+o\s+celular)?)$',
+      ).hasMatch(lower)) {
+        final r = await setRingerMode('silent');
+        return DeviceActionResult(
+          handled: true,
+          message: '🔕 ${r.detail}',
+          speakText: r.detail,
+        );
+      }
+      if (RegExp(
+        r'^(?:colocar\s+(?:no\s+|para\s+)?|ativar\s+(?:o\s+)?)?modo\s+vibrar$',
+      ).hasMatch(lower)) {
+        final r = await setRingerMode('vibrate');
+        return DeviceActionResult(
+          handled: true,
+          message: '📳 ${r.detail}',
+          speakText: r.detail,
+        );
+      }
+      if (RegExp(
+        r'^(?:ativar\s+)?(?:modo\s+normal|som\s+normal|tirar\s+do\s+silencioso)$',
+      ).hasMatch(lower)) {
+        final r = await setRingerMode('normal');
+        return DeviceActionResult(
+          handled: true,
+          message: '🔔 ${r.detail}',
+          speakText: r.detail,
         );
       }
 
@@ -4002,10 +4739,10 @@ Sempre que o usuário pedir para realizar uma ação no celular (ler mensagens, 
 
       // 22c. Abrir aplicativo no PC/Desktop pareado ("abra o rocket league no pc", "no computador abra o chrome")
       final pcOpenMatchA = RegExp(
-        r'^(?:(?:ei|ok|oi)\s+)?(?:ultron\s*[,\s]+)?(?:(?:por\s+favor|pfv|pode|poderia|quero|vai|agora)\s+)*(?:abrir|iniciar|executar|abre|abra)\s+(?:o\s+|a\s+|app\s+|aplicativo\s+|jogo\s+)?(.+?)\s+(?:no|pelo)\s+(?:meu\s+)?(?:pc|computador|desktop|notebook)(?:\s+(?:para\s+mim|pra\s+mim|por\s+favor|pfv))?[.!?,;:]*$',
+        r'^(?:(?:ei|ok|oi)\s+)?(?:(?:ultron|jarvis|vis[aã]o|viz[aã]o|vision)\s*[,\s]+)?(?:(?:por\s+favor|pfv|pode|poderia|quero|vai|agora)\s+)*(?:abrir|iniciar|executar|abre|abra)\s+(?:o\s+|a\s+|app\s+|aplicativo\s+|jogo\s+)?(.+?)\s+(?:no|pelo)\s+(?:meu\s+)?(?:pc|computador|desktop|notebook)(?:\s+(?:para\s+mim|pra\s+mim|por\s+favor|pfv))?[.!?,;:]*$',
       ).firstMatch(lower);
       final pcOpenMatchB = RegExp(
-        r'^(?:(?:ei|ok|oi)\s+)?(?:ultron\s*[,\s]+)?(?:no|pelo)\s+(?:meu\s+)?(?:pc|computador|desktop|notebook)\s*[,\s]+(?:(?:por\s+favor|pfv|pode|poderia|quero)\s+)*(?:abrir|iniciar|executar|abre|abra)\s+(?:o\s+|a\s+|app\s+|aplicativo\s+|jogo\s+)?(.+?)[.!?,;:]*$',
+        r'^(?:(?:ei|ok|oi)\s+)?(?:(?:ultron|jarvis|vis[aã]o|viz[aã]o|vision)\s*[,\s]+)?(?:no|pelo)\s+(?:meu\s+)?(?:pc|computador|desktop|notebook)\s*[,\s]+(?:(?:por\s+favor|pfv|pode|poderia|quero)\s+)*(?:abrir|iniciar|executar|abre|abra)\s+(?:o\s+|a\s+|app\s+|aplicativo\s+|jogo\s+)?(.+?)[.!?,;:]*$',
       ).firstMatch(lower);
       final pcRawApp = (pcOpenMatchA ?? pcOpenMatchB)?.group(1)?.trim() ?? '';
       if (pcRawApp.isNotEmpty) {
@@ -4044,7 +4781,7 @@ Sempre que o usuário pedir para realizar uma ação no celular (ler mensagens, 
 
       // 23. Open any installed app ("abrir whatsapp", "no meu celular, abra o whatsapp", "pode abrir o youtube")
       final openMatch = RegExp(
-        r'^(?:(?:ei|ok|oi)\s+)?(?:ultron\s*[,\s]+)?(?:(?:aqui\s+)?no\s+(?:meu\s+)?celular\s*[,\s]+)?(?:(?:por\s+favor|pfv|pode|poderia|queria|quero|vai|agora|me\s+ajuda\s+a)\s+)*(?:abrir|iniciar|executar|abre|abra)\s+(?:o\s+|a\s+|app\s+|aplicativo\s+)?(.+)$',
+        r'^(?:(?:ei|ok|oi)\s+)?(?:(?:ultron|jarvis|vis[aã]o|viz[aã]o|vision)\s*[,\s]+)?(?:(?:aqui\s+)?no\s+(?:meu\s+)?celular\s*[,\s]+)?(?:(?:por\s+favor|pfv|pode|poderia|queria|quero|vai|agora|me\s+ajuda\s+a)\s+)*(?:abrir|iniciar|executar|abre|abra)\s+(?:o\s+|a\s+|app\s+|aplicativo\s+)?(.+)$',
       ).firstMatch(lower);
       if (openMatch != null) {
         final rawTarget = openMatch
@@ -4141,6 +4878,35 @@ Sempre que o usuário pedir para realizar uma ação no celular (ler mensagens, 
           case 'TORCH_TOGGLE':
             final on = await toggleTorch();
             logs.add('🔦 Lanterna: ${on ? 'ON' : 'OFF'}');
+            break;
+          case 'BLUETOOTH_ON':
+            final btOn = await setBluetooth(true);
+            logs.add(btOn.confirmed ? '🦷 ${btOn.detail}' : '⚠️ ${btOn.detail}');
+            break;
+          case 'BLUETOOTH_OFF':
+            final btOff = await setBluetooth(false);
+            logs.add(
+              btOff.confirmed ? '🦷 ${btOff.detail}' : '⚠️ ${btOff.detail}',
+            );
+            break;
+          case 'BLUETOOTH_TOGGLE':
+            final btTog = await toggleBluetooth();
+            logs.add(
+              btTog.confirmed ? '🦷 ${btTog.detail}' : '⚠️ ${btTog.detail}',
+            );
+            break;
+          case 'RINGER_SILENT':
+          case 'RINGER_VIBRATE':
+          case 'RINGER_NORMAL':
+          case 'RINGER_MODE':
+            final rMode = switch (cmd) {
+              'RINGER_SILENT' => 'silent',
+              'RINGER_VIBRATE' => 'vibrate',
+              'RINGER_NORMAL' => 'normal',
+              _ => arg1.isEmpty ? 'silent' : arg1,
+            };
+            final rRes = await setRingerMode(rMode);
+            logs.add('🔕 ${rRes.detail}');
             break;
           case 'VOLUME_SET':
             final v = int.tryParse(arg1) ?? 50;
@@ -5861,9 +6627,9 @@ Sempre que o usuário pedir para realizar uma ação no celular (ler mensagens, 
       );
     }
 
-    // 3. FLOW_LIST ("listar fluxos", "meus fluxos", "fluxos agendados")
+    // 3. FLOW_LIST ("listar fluxos", "meus fluxos", "fluxos agendados", "ações agendadas", "o que está agendado")
     if (RegExp(
-      r'^(?:listar|ver|mostrar|meus)\s+fluxos(?:\s+agendados)?$|^fluxos$',
+      r'^(?:listar|ver|mostrar|meus|minhas|quais)\s+(?:fluxos|agendamentos|a[cç][oõ]es\s+agendadas)(?:\s+agendados)?$|^(?:fluxos|agendamentos|a[cç][oõ]es\s+agendadas)$|^o\s+que\s+est[aá]\s+agendado\??$',
       caseSensitive: false,
     ).hasMatch(lower)) {
       final flows = await listWorkflows();
@@ -5983,9 +6749,9 @@ Sempre que o usuário pedir para realizar uma ação no celular (ler mensagens, 
       );
     }
 
-    // 7. FLOW_DELETE ("excluir fluxo rotina_manha", "remover fluxo 1")
+    // 7. FLOW_DELETE ("excluir fluxo rotina_manha", "cancelar agendamento 1")
     final delFlowMatch = RegExp(
-      r'^(?:excluir|remover|apagar|deletar|cancelar)\s+fluxo\s+(.+)$',
+      r'^(?:excluir|remover|apagar|deletar|cancelar)\s+(?:fluxo|agendamento|a[cç][aã]o\s+agendada)\s+(.+)$',
       caseSensitive: false,
     ).firstMatch(text);
     if (delFlowMatch != null) {

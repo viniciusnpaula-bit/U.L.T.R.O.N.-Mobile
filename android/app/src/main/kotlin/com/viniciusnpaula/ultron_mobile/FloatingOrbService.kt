@@ -24,6 +24,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.animation.LinearInterpolator
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
@@ -72,6 +73,9 @@ class FloatingOrbService : Service() {
         @Volatile
         var isRunning: Boolean = false
             private set
+
+        val isIslandActive: Boolean
+            get() = isRunning || DynamicIslandService.isRunning
 
         @Volatile
         var currentState: OrbState = OrbState.IDLE
@@ -142,31 +146,36 @@ class FloatingOrbService : Service() {
 
         /**
          * Verifica se uma ação em segundo plano exige confirmação/desbloqueio pelo AuthGate.
+         * Ações seguras de conveniência (lanterna, volume, mídia, alarme, timer, notas)
+         * executam em 2º plano sem exigir novo login no app.
          */
         fun requiresUnlockForBackgroundAction(context: Context, actionCmd: String): Boolean {
-            val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-            val deviceLocked = km?.isDeviceLocked == true
-            if (deviceLocked || isSessionLocked) return true
             val upper = actionCmd.trim().uppercase()
-            if (upper.startsWith("PC_")) {
-                return sessionAccessLevel != "sovereign"
-            }
             val sensitiveCommands = setOf(
                 "READ_MESSAGES",
                 "REPLY_MESSAGE",
                 "WHATSAPP",
                 "SMS",
                 "DIAL",
+                "CALL_PHONE",
+                "WHATSAPP_CALL",
                 "CANCEL_EVENT",
                 "SKILL_CREATE",
                 "SKILL_DELETE",
                 "KILL_SWITCH",
                 "CLEAR_HISTORY",
             )
-            if (upper in sensitiveCommands) {
-                return sessionAccessLevel == "basic" || sessionAccessLevel == "locked"
+            val isSensitiveOrPc = upper.startsWith("PC_") || upper in sensitiveCommands
+            if (!isSensitiveOrPc) {
+                return false
             }
-            return false
+            val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            val deviceLocked = km?.isDeviceLocked == true
+            if (deviceLocked || isSessionLocked) return true
+            if (upper.startsWith("PC_")) {
+                return sessionAccessLevel != "sovereign"
+            }
+            return sessionAccessLevel == "basic" || sessionAccessLevel == "locked"
         }
     }
 
@@ -268,19 +277,8 @@ class FloatingOrbService : Service() {
     }
 
     private fun handleOrbTap() {
-        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-        val deviceLocked = km?.isDeviceLocked == true
-        val locked = isSessionLocked || deviceLocked
-
-        // Regra AuthGate: se a sessão estiver locked, solicita desbloqueio primeiro.
-        if (locked) {
-            MainActivity.notifyFloatingOrbTap(requiresUnlock = true)
-            launchMainActivity(voiceTrigger = true, requireUnlock = true)
-            return
-        }
-
         if (MainActivity.isActivityResumed) {
-            MainActivity.notifyFloatingOrbTap(requiresUnlock = false)
+            MainActivity.notifyFloatingOrbTap(requiresUnlock = isSessionLocked)
             return
         }
 
@@ -319,8 +317,11 @@ class FloatingOrbService : Service() {
                 }
             }, "UltronFloatingOrbVoiceThread").start()
         } else {
-            MainActivity.notifyFloatingOrbTap(requiresUnlock = false)
-            launchMainActivity(voiceTrigger = true, requireUnlock = false)
+            val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            val deviceLocked = km?.isDeviceLocked == true
+            val locked = isSessionLocked || deviceLocked
+            MainActivity.notifyFloatingOrbTap(requiresUnlock = locked)
+            launchMainActivity(voiceTrigger = true, requireUnlock = locked)
         }
     }
 
@@ -352,6 +353,7 @@ class FloatingOrbService : Service() {
         animator = null
         val wm = windowManager
         val view = orbView
+        view?.cleanupGestures()
         if (wm != null && view != null) {
             try {
                 wm.removeView(view)
@@ -366,6 +368,12 @@ class FloatingOrbService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private enum class TouchGestureMode {
+        NONE,
+        REPOSITION_DRAG,
+        VOLUME_SCRUB,
+    }
+
     private inner class FloatingOrbView(context: Context) : View(context) {
         private var animTime = 0f
         private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
@@ -373,8 +381,78 @@ class FloatingOrbService : Service() {
         private var downRawY = 0f
         private var startX = 0
         private var startY = 0
-        private var isDragging = false
+        private var gestureMode = TouchGestureMode.NONE
+        private var volumeDirection: String? = null
+        private var transientBadgeLabel: String? = null
         private var downTimestampMs = 0L
+
+        private val gestureHandler = Handler(Looper.getMainLooper())
+        private val doubleTapTimeoutMs = 260L
+        private val volumeTickerIntervalMs = 200L
+        private val volumeThresholdPx by lazy { dpToPx(36f).toFloat() }
+        private val verticalTolerancePx by lazy { dpToPx(24f).toFloat() }
+        private var pendingSingleTap: Runnable? = null
+        private var clearBadgeRunnable: Runnable? = null
+
+        private val volumeTickRunnable = object : Runnable {
+            override fun run() {
+                val dir = volumeDirection
+                if (gestureMode != TouchGestureMode.VOLUME_SCRUB || dir == null) return
+                val pct = DeviceHardwareHelper.adjustMediaVolume(context, dir, showUi = false)
+                transientBadgeLabel = "VOL $pct%"
+                DeviceHardwareHelper.triggerVibration(context, 18L)
+                invalidate()
+                gestureHandler.postDelayed(this, volumeTickerIntervalMs)
+            }
+        }
+
+        fun cleanupGestures() {
+            pendingSingleTap?.let { gestureHandler.removeCallbacks(it) }
+            pendingSingleTap = null
+            gestureHandler.removeCallbacks(volumeTickRunnable)
+            clearBadgeRunnable?.let { gestureHandler.removeCallbacks(it) }
+            clearBadgeRunnable = null
+            volumeDirection = null
+            gestureMode = TouchGestureMode.NONE
+        }
+
+        override fun onDetachedFromWindow() {
+            cleanupGestures()
+            super.onDetachedFromWindow()
+        }
+
+        private fun scheduleClearTransientBadge(delayMs: Long) {
+            clearBadgeRunnable?.let { gestureHandler.removeCallbacks(it) }
+            val r = Runnable {
+                transientBadgeLabel = null
+                invalidate()
+            }
+            clearBadgeRunnable = r
+            gestureHandler.postDelayed(r, delayMs)
+        }
+
+        private fun triggerDoubleTapMediaResume() {
+            DeviceHardwareHelper.triggerDeterministicHaptic(
+                context,
+                DeviceHardwareHelper.HapticOutcome.CONFIRMED,
+            )
+            transientBadgeLabel = "▶ MÍDIA"
+            invalidate()
+            scheduleClearTransientBadge(1100L)
+            Thread({
+                val res = DeviceHardwareHelper.dispatchMediaControlVerified(
+                    context = context,
+                    action = "play_pause",
+                    autoLaunchIfClosed = true,
+                )
+                if (!res.confirmed) {
+                    DeviceHardwareHelper.triggerDeterministicHaptic(
+                        context,
+                        DeviceHardwareHelper.HapticOutcome.UNCERTAIN,
+                    )
+                }
+            }, "UltronOrbMediaDoubleTap").start()
+        }
 
         private val auraPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -502,7 +580,8 @@ class FloatingOrbService : Service() {
             badgeBorderPaint.color = primaryColor
             canvas.drawRoundRect(badgeRect, corner, corner, badgeBorderPaint)
 
-            val label = if (locked && state == OrbState.IDLE) "🔒 BLOQ" else state.labelPt
+            val label = transientBadgeLabel
+                ?: if (locked && state == OrbState.IDLE) "🔒 BLOQ" else state.labelPt
             val textY = badgeRect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
             canvas.drawText(label, cx, textY, textPaint)
         }
@@ -517,41 +596,107 @@ class FloatingOrbService : Service() {
                     downRawY = event.rawY
                     startX = params.x
                     startY = params.y
-                    isDragging = false
+                    gestureMode = TouchGestureMode.NONE
+                    volumeDirection = null
+                    gestureHandler.removeCallbacks(volumeTickRunnable)
                     downTimestampMs = System.currentTimeMillis()
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downRawX
                     val dy = event.rawY - downRawY
-                    if (!isDragging && hypot(dx.toDouble(), dy.toDouble()) > touchSlop) {
-                        isDragging = true
-                    }
-                    if (isDragging) {
-                        params.x = (startX + dx.toInt()).coerceAtLeast(0)
-                        params.y = (startY + dy.toInt()).coerceAtLeast(0)
-                        try {
-                            wm.updateViewLayout(this, params)
-                        } catch (_: Exception) {
+                    if (gestureMode == TouchGestureMode.NONE) {
+                        if (abs(dx) >= volumeThresholdPx && abs(dy) < verticalTolerancePx) {
+                            pendingSingleTap?.let { gestureHandler.removeCallbacks(it) }
+                            pendingSingleTap = null
+                            gestureMode = TouchGestureMode.VOLUME_SCRUB
+                            volumeDirection = if (dx > 0f) "up" else "down"
+                            val nudge = if (dx > 0f) dpToPx(16f) else -dpToPx(16f)
+                            params.x = (startX + nudge).coerceAtLeast(0)
+                            try {
+                                wm.updateViewLayout(this, params)
+                            } catch (_: Exception) {
+                            }
+                            gestureHandler.post(volumeTickRunnable)
+                        } else if (abs(dy) >= verticalTolerancePx ||
+                            (hypot(dx.toDouble(), dy.toDouble()) > touchSlop && abs(dy) >= abs(dx) * 0.85)
+                        ) {
+                            pendingSingleTap?.let { gestureHandler.removeCallbacks(it) }
+                            pendingSingleTap = null
+                            gestureMode = TouchGestureMode.REPOSITION_DRAG
                         }
+                    }
+
+                    when (gestureMode) {
+                        TouchGestureMode.VOLUME_SCRUB -> {
+                            val nextDir = when {
+                                dx >= volumeThresholdPx -> "up"
+                                dx <= -volumeThresholdPx -> "down"
+                                abs(dx) < volumeThresholdPx * 0.5f -> null
+                                else -> volumeDirection
+                            }
+                            if (nextDir != volumeDirection) {
+                                gestureHandler.removeCallbacks(volumeTickRunnable)
+                                volumeDirection = nextDir
+                                if (nextDir != null) {
+                                    gestureHandler.post(volumeTickRunnable)
+                                }
+                            }
+                        }
+                        TouchGestureMode.REPOSITION_DRAG -> {
+                            params.x = (startX + dx.toInt()).coerceAtLeast(0)
+                            params.y = (startY + dy.toInt()).coerceAtLeast(0)
+                            try {
+                                wm.updateViewLayout(this, params)
+                            } catch (_: Exception) {
+                            }
+                        }
+                        TouchGestureMode.NONE -> Unit
                     }
                     return true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (isDragging) {
-                        snapToHorizontalEdge(params, wm)
-                    } else {
-                        val elapsed = System.currentTimeMillis() - downTimestampMs
-                        if (elapsed >= 650L) {
-                            launchMainActivity(
-                                voiceTrigger = false,
-                                requireUnlock = isSessionLocked,
-                            )
-                        } else {
-                            handleOrbTap()
+                    when (gestureMode) {
+                        TouchGestureMode.VOLUME_SCRUB -> {
+                            gestureHandler.removeCallbacks(volumeTickRunnable)
+                            volumeDirection = null
+                            params.x = startX
+                            params.y = startY
+                            try {
+                                wm.updateViewLayout(this, params)
+                            } catch (_: Exception) {
+                            }
+                            scheduleClearTransientBadge(700L)
+                        }
+                        TouchGestureMode.REPOSITION_DRAG -> {
+                            snapToHorizontalEdge(params, wm)
+                        }
+                        TouchGestureMode.NONE -> {
+                            if (event.actionMasked == MotionEvent.ACTION_UP) {
+                                val elapsed = System.currentTimeMillis() - downTimestampMs
+                                if (elapsed >= 650L) {
+                                    pendingSingleTap?.let { gestureHandler.removeCallbacks(it) }
+                                    pendingSingleTap = null
+                                    launchMainActivity(
+                                        voiceTrigger = false,
+                                        requireUnlock = isSessionLocked,
+                                    )
+                                } else if (pendingSingleTap != null) {
+                                    pendingSingleTap?.let { gestureHandler.removeCallbacks(it) }
+                                    pendingSingleTap = null
+                                    triggerDoubleTapMediaResume()
+                                } else {
+                                    val tapTask = Runnable {
+                                        pendingSingleTap = null
+                                        handleOrbTap()
+                                    }
+                                    pendingSingleTap = tapTask
+                                    gestureHandler.postDelayed(tapTask, doubleTapTimeoutMs)
+                                }
+                            }
                         }
                     }
-                    isDragging = false
+                    gestureMode = TouchGestureMode.NONE
                     return true
                 }
             }

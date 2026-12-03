@@ -16,20 +16,19 @@ import 'package:ultron_mobile/ui/theme/ultron_theme.dart';
 void main() {
   sqfliteFfiInit();
 
-  group('Persona Themes (Ultron, Jarvis, Visão, Edith)', () {
+  group('Persona Themes (Ultron, Jarvis, Visão)', () {
     test('each persona carries exact requested color palette and UltronTheme adapts',
         () {
-      expect(AssistantPersona.ultron.accentColor, const Color(0xFFF10D28));
+      expect(AssistantPersona.ultron.accentColor, const Color(0xFFD92332));
       expect(AssistantPersona.ultron.themeName, 'Vermelho Carmesim');
 
-      expect(AssistantPersona.jarvis.accentColor, const Color(0xFF2563EB));
+      expect(AssistantPersona.jarvis.accentColor, const Color(0xFF3E8FBF));
       expect(AssistantPersona.jarvis.themeName, 'Azul Cobalto');
 
-      expect(AssistantPersona.visao.accentColor, const Color(0xFFF59E0B));
-      expect(AssistantPersona.visao.themeName, 'Amarelo Âmbar');
+      expect(AssistantPersona.visao.accentColor, const Color(0xFFF5A623));
+      expect(AssistantPersona.visao.themeName, 'Âmbar Solar');
 
-      expect(AssistantPersona.edith.accentColor, const Color(0xFF14B8A6));
-      expect(AssistantPersona.edith.themeName, 'Verde-Água');
+      expect(AssistantPersona.all.length, 3);
 
       for (final persona in AssistantPersona.all) {
         final theme = UltronTheme.dark(persona: persona);

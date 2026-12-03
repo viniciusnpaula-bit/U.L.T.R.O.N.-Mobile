@@ -100,8 +100,7 @@
     <button data-persona="ultron" class="active">U.L.T.R.O.N.</button>
     <button data-persona="jarvis">J.A.R.V.I.S.</button>
     <button data-persona="visao">VISÃO</button>
-    <button data-persona="edith">E.D.I.T.H.</button>
-    <button id="toggleGrid">Ver 4 juntos</button>
+    <button id="toggleGrid">Ver 3 juntos</button>
     <label class="slider-wrap">
       Energia
       <input id="energySlider" type="range" min="0" max="1.2" step="0.05" value="0.25" />
@@ -137,7 +136,7 @@
     });
 
     const gridCtrls = [];
-    for (const id of ['ultron', 'jarvis', 'visao', 'edith']) {
+    for (const id of ['ultron', 'jarvis', 'visao']) {
       const spec = PERSONA_CORES[id];
       const card = document.createElement('div');
       card.className = 'card';

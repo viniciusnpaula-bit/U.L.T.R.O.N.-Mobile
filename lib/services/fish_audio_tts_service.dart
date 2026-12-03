@@ -130,7 +130,6 @@ class FishAudioTtsService {
   static const _refUltronKey = 'ultron.tts.fish.ref_id.ultron.v1';
   static const _refJarvisKey = 'ultron.tts.fish.ref_id.jarvis.v1';
   static const _refVisaoKey = 'ultron.tts.fish.ref_id.visao.v1';
-  static const _refEdithKey = 'ultron.tts.fish.ref_id.edith.v1';
   static const _languageKey = 'ultron.tts.fish.language.v1';
   static const _modelKey = 'ultron.tts.fish.model.v1';
 
@@ -150,7 +149,6 @@ class FishAudioTtsService {
     final refUltron = (await _storage.read(key: _refUltronKey) ?? '').trim();
     final refJarvis = (await _storage.read(key: _refJarvisKey) ?? '').trim();
     final refVisao = (await _storage.read(key: _refVisaoKey) ?? '').trim();
-    final refEdith = (await _storage.read(key: _refEdithKey) ?? '').trim();
     final languageRaw = await _storage.read(key: _languageKey);
     final modelRaw = await _storage.read(key: _modelKey);
 
@@ -159,7 +157,6 @@ class FishAudioTtsService {
       'ultron': refUltron.isNotEmpty ? refUltron : fallbackRef,
       'jarvis': refJarvis,
       'visao': refVisao,
-      'edith': refEdith,
     };
 
     _config = FishAudioConfig(
@@ -182,7 +179,6 @@ class FishAudioTtsService {
       'ultron': (next.personaReferenceIds['ultron'] ?? '').trim(),
       'jarvis': (next.personaReferenceIds['jarvis'] ?? '').trim(),
       'visao': (next.personaReferenceIds['visao'] ?? '').trim(),
-      'edith': (next.personaReferenceIds['edith'] ?? '').trim(),
     };
     final legacyRef = next.referenceId.trim().isNotEmpty
         ? next.referenceId.trim()
@@ -216,8 +212,6 @@ class FishAudioTtsService {
         key: _refJarvisKey, value: normalized.personaReferenceIds['jarvis'] ?? '');
     await _storage.write(
         key: _refVisaoKey, value: normalized.personaReferenceIds['visao'] ?? '');
-    await _storage.write(
-        key: _refEdithKey, value: normalized.personaReferenceIds['edith'] ?? '');
     await _storage.write(key: _languageKey, value: normalized.language);
     await _storage.write(key: _modelKey, value: normalized.model);
   }

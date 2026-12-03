@@ -10,7 +10,7 @@ import '../../services/speech_text.dart';
 enum CoreStage { center, corner, hidden }
 
 /// Renders the animated 3D holographic core for each U.L.T.R.O.N. Mobile
-/// personality (`ULTRON`, `JARVIS`, `VISÃO`, `EDITH`) with distinct 3D geometry
+/// personality (`ULTRON`, `JARVIS`, `VISÃO`) with distinct 3D geometry
 /// and volumetric aura, falling back cleanly when no GLSL shader is active.
 /// Automatically pauses its [Ticker] when hidden or when the app leaves
 /// [AppLifecycleState.resumed].
@@ -20,7 +20,7 @@ class CoreOrb extends StatefulWidget {
     required this.stage,
     this.shaderProgram,
     this.energy = 0.2,
-    this.accentColor = const Color(0xFFF10D28),
+    this.accentColor = const Color(0xFFD92332),
     this.coreProfile = WakeWordProfile.ultron,
     this.onTickerStateChanged,
   });
@@ -123,7 +123,7 @@ class _CoreOrbState extends State<CoreOrb>
     final shader = _cachedShader;
     final useCrimsonShader = shader != null &&
         widget.coreProfile == WakeWordProfile.ultron &&
-        widget.accentColor == const Color(0xFFF10D28);
+        widget.accentColor == const Color(0xFFD92332);
     if (useCrimsonShader) {
       return RepaintBoundary(
         child: CustomPaint(
@@ -320,11 +320,10 @@ class _GeodesicMesh {
   final List<(int, int)> edges;
 }
 
-/// Precomputed 3D meshes for all 4 Marvel AI cores (zero per-frame allocation):
+/// Precomputed 3D meshes for the 3 evolutionary AI cores (zero per-frame allocation):
 /// 1) Ultron icosahedron + geodesic sphere
 /// 2) Jarvis dodecahedron (20 vertices, 30 edges)
 /// 3) Visão Mind Stone crystal octahedron (with triangular faces)
-/// 4) Edith dual tetrahedra (Stella Octangula) + hexagonal cage
 final _GeodesicMesh _outerIcoMesh = _buildIcosahedronMesh(subdivisions: 0);
 final _GeodesicMesh _innerGeodesicMesh = _buildIcosahedronMesh(subdivisions: 1);
 final _GeodesicMesh _jarvisDodecaMesh = _buildDodecahedronMesh();
@@ -340,9 +339,6 @@ final List<(int, int, int)> _visaoCrystalFaces = const [
   (1, 5, 3),
   (1, 2, 5),
 ];
-final _GeodesicMesh _edithTetraAMesh = _buildTetrahedronMesh(inverted: false);
-final _GeodesicMesh _edithTetraBMesh = _buildTetrahedronMesh(inverted: true);
-final _GeodesicMesh _edithHexCageMesh = _buildHexPrismMesh();
 
 _GeodesicMesh _buildDodecahedronMesh() {
   final phi = (1.0 + math.sqrt(5.0)) / 2.0;
@@ -428,61 +424,13 @@ _GeodesicMesh _buildMindStoneCrystalMesh() {
   return const _GeodesicMesh(verts, edges);
 }
 
-_GeodesicMesh _buildTetrahedronMesh({required bool inverted}) {
-  final sign = inverted ? -1.0 : 1.0;
-  final raw = inverted
-      ? <_Vec3>[
-          _Vec3(-1 * sign, 1, 1).normalized(),
-          _Vec3(-1 * sign, -1, -1).normalized(),
-          _Vec3(1 * sign, 1, -1).normalized(),
-          _Vec3(1 * sign, -1, 1).normalized(),
-        ]
-      : <_Vec3>[
-          const _Vec3(1, 1, 1).normalized(),
-          const _Vec3(1, -1, -1).normalized(),
-          const _Vec3(-1, 1, -1).normalized(),
-          const _Vec3(-1, -1, 1).normalized(),
-        ];
-  final verts = inverted
-      ? raw.map((v) => _Vec3(v.z, -v.y, -v.x)).toList(growable: false)
-      : raw;
-  const edges = <(int, int)>[
-    (0, 1),
-    (0, 2),
-    (0, 3),
-    (1, 2),
-    (1, 3),
-    (2, 3),
-  ];
-  return _GeodesicMesh(verts, edges);
-}
-
-_GeodesicMesh _buildHexPrismMesh() {
-  final verts = <_Vec3>[];
-  final edges = <(int, int)>[];
-  for (var i = 0; i < 6; i++) {
-    final a = (i / 6.0) * math.pi * 2.0;
-    final x = math.cos(a) * 0.92;
-    final z = math.sin(a) * 0.92;
-    verts.add(_Vec3(x, 0.56, z)); // top 2i
-    verts.add(_Vec3(x, -0.56, z)); // bottom 2i+1
-  }
-  for (var i = 0; i < 6; i++) {
-    final next = (i + 1) % 6;
-    edges.add((i * 2, next * 2));
-    edges.add((i * 2 + 1, next * 2 + 1));
-    edges.add((i * 2, i * 2 + 1));
-  }
-  return _GeodesicMesh(verts, edges);
-}
-
 /// Dispatches 3D core painting to the bespoke core matching [coreProfile].
 void _paintPersonaCore(
   Canvas canvas,
   Size size,
   double time,
   double energy, {
-  Color accentColor = const Color(0xFFF10D28),
+  Color accentColor = const Color(0xFFD92332),
   WakeWordProfile coreProfile = WakeWordProfile.ultron,
 }) {
   switch (coreProfile) {
@@ -492,8 +440,6 @@ void _paintPersonaCore(
       _paintJarvisCore(canvas, size, time, energy, accentColor: accentColor);
     case WakeWordProfile.visao:
       _paintVisaoCore(canvas, size, time, energy, accentColor: accentColor);
-    case WakeWordProfile.edith:
-      _paintEdithCore(canvas, size, time, energy, accentColor: accentColor);
   }
 }
 
@@ -1300,193 +1246,6 @@ void _paintVisaoCore(
   canvas.restore();
 }
 
-/// 4. EDITH — Rede Tática Orbital de Drones Verde-Água:
-/// Stella Octangula (dois tetraedros entrelaçados em contrarrotação escalonada),
-/// gaiola prismática hexagonal, radar equatorial com feixe de varredura,
-/// arcos lock-on e enxame de micro-drones piramidais em órbita.
-void _paintEdithCore(
-  Canvas canvas,
-  Size size,
-  double time,
-  double energy, {
-  Color accentColor = const Color(0xFF14B8A6),
-}) {
-  final side = size.shortestSide;
-  if (side <= 0) return;
-  final center = size.center(Offset.zero);
-  final e = energy.clamp(0.0, 1.2);
-  final speed = 0.38 + e * 0.62;
-  final scale = (side / 200.0).clamp(0.32, 2.2);
-
-  const highlight = Color(0xFF7AFFEA);
-  final deep = Color.lerp(accentColor, const Color(0xFF003B32), 0.58)!;
-  final steppedPhase = time + 0.16 * math.sin(time * 4.2);
-
-  canvas.save();
-  canvas.translate(center.dx, center.dy);
-
-  // Equatorial tactical radar rings + 8 radial crosshairs + sweep beam
-  for (final rf in const [0.27, 0.35, 0.43]) {
-    canvas.drawOval(
-      Rect.fromCenter(center: Offset.zero, width: side * rf * 2, height: side * rf * 0.72),
-      Paint()
-        ..color = accentColor.withValues(alpha: rf == 0.35 ? 0.32 : 0.16)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.75 * scale,
-    );
-  }
-  final crosshairPaint = Paint()
-    ..color = accentColor.withValues(alpha: 0.20)
-    ..strokeWidth = 0.7 * scale;
-  for (var i = 0; i < 8; i++) {
-    final a = (i / 8.0) * math.pi * 2.0;
-    canvas.drawLine(
-      Offset(math.cos(a) * side * 0.21, math.sin(a) * side * 0.075),
-      Offset(math.cos(a) * side * 0.43, math.sin(a) * side * 0.155),
-      crosshairPaint,
-    );
-  }
-  // Rotating radar sweep beam
-  final sweepAngle = -time * 1.85 * speed;
-  canvas.drawLine(
-    Offset.zero,
-    Offset(math.cos(sweepAngle) * side * 0.43, math.sin(sweepAngle) * side * 0.155),
-    Paint()
-      ..color = highlight.withValues(alpha: 0.84)
-      ..strokeWidth = 1.45 * scale
-      ..strokeCap = StrokeCap.round,
-  );
-
-  // Outer hexagonal prism tactical cage
-  final hexProj = _projectMesh(
-    _edithHexCageMesh,
-    radius: side * 0.24,
-    rotX: 0.32 - time * 0.14 * speed,
-    rotY: time * 0.22 * speed,
-    rotZ: 0.08,
-  );
-  _drawProjectedWireframe(
-    canvas,
-    _edithHexCageMesh,
-    hexProj,
-    backColor: deep.withValues(alpha: 0.22),
-    frontColor: accentColor.withValues(alpha: 0.34),
-    glowColor: accentColor.withValues(alpha: 0.08),
-    scale: scale,
-    strokeWidth: 0.75,
-  );
-
-  // Stella Octangula: interlocked counter-rotating tetrahedra A & B
-  final tetraAProj = _projectMesh(
-    _edithTetraAMesh,
-    radius: side * 0.21,
-    rotX: 0.28 + steppedPhase * 0.30 * speed,
-    rotY: steppedPhase * 0.65 * speed,
-    rotZ: 0.0,
-  );
-  _drawProjectedWireframe(
-    canvas,
-    _edithTetraAMesh,
-    tetraAProj,
-    backColor: deep.withValues(alpha: 0.32),
-    frontColor: accentColor.withValues(alpha: 0.92),
-    glowColor: accentColor.withValues(alpha: 0.24 + 0.12 * e),
-    scale: scale,
-  );
-
-  final tetraBProj = _projectMesh(
-    _edithTetraBMesh,
-    radius: side * 0.21,
-    rotX: -0.22,
-    rotY: -steppedPhase * 0.65 * speed,
-    rotZ: steppedPhase * 0.26 * speed,
-  );
-  _drawProjectedWireframe(
-    canvas,
-    _edithTetraBMesh,
-    tetraBProj,
-    backColor: deep.withValues(alpha: 0.28),
-    frontColor: highlight.withValues(alpha: 0.84),
-    glowColor: highlight.withValues(alpha: 0.18 + 0.12 * e),
-    scale: scale,
-  );
-
-  // Stella vertex lock dots
-  final dotPaint = Paint()..color = Colors.white.withValues(alpha: 0.92);
-  for (final v in [...tetraAProj, ...tetraBProj]) {
-    if (v.z > -0.2) {
-      canvas.drawCircle(v.offset, 1.8 * scale, dotPaint);
-    }
-  }
-
-  // 4 target lock-on brackets
-  canvas.save();
-  canvas.rotate(steppedPhase * 0.45 * speed);
-  final lockRect = Rect.fromCenter(center: Offset.zero, width: side * 0.68, height: side * 0.68);
-  final lockPaint = Paint()
-    ..color = highlight.withValues(alpha: 0.72)
-    ..style = PaintingStyle.stroke
-    ..strokeWidth = 1.45 * scale
-    ..strokeCap = StrokeCap.round;
-  for (var b = 0; b < 4; b++) {
-    canvas.drawArc(lockRect, b * (math.pi / 2) + 0.20, 0.38, false, lockPaint);
-  }
-  canvas.restore();
-
-  // Orbiting tactical micro-drones along 3 tilted orbital rings
-  const droneOrbits = [
-    (rx: 0.34, ry: 0.19, tilt: 0.52, speed: 1.05, count: 3),
-    (rx: 0.40, ry: 0.22, tilt: -0.68, speed: -0.82, count: 3),
-    (rx: 0.44, ry: 0.25, tilt: 0.92, speed: 0.68, count: 2),
-  ];
-  final orbitPaint = Paint()
-    ..color = accentColor.withValues(alpha: 0.22)
-    ..style = PaintingStyle.stroke
-    ..strokeWidth = 0.7 * scale;
-  final droneBodyPaint = Paint()
-    ..color = accentColor.withValues(alpha: 0.85)
-    ..style = PaintingStyle.fill;
-  final droneCorePaint = Paint()
-    ..color = Colors.white
-    ..style = PaintingStyle.fill;
-
-  for (final orbit in droneOrbits) {
-    canvas.save();
-    canvas.rotate(orbit.tilt);
-    final rx = side * orbit.rx;
-    final ry = side * orbit.ry;
-    canvas.drawOval(
-      Rect.fromCenter(center: Offset.zero, width: rx * 2, height: ry * 2),
-      orbitPaint,
-    );
-    for (var i = 0; i < orbit.count; i++) {
-      final angle = (i / orbit.count) * math.pi * 2.0 + time * orbit.speed * speed;
-      final px = math.cos(angle) * rx;
-      final py = math.sin(angle) * ry;
-      final tx = -math.sin(angle) * rx * (orbit.speed >= 0 ? 1 : -1);
-      final ty = math.cos(angle) * ry * (orbit.speed >= 0 ? 1 : -1);
-      final heading = math.atan2(ty, tx);
-
-      canvas.save();
-      canvas.translate(px, py);
-      canvas.rotate(heading);
-      final s = 4.2 * scale;
-      final tri = Path()
-        ..moveTo(s * 1.3, 0)
-        ..lineTo(-s, -s * 0.75)
-        ..lineTo(-s * 0.55, 0)
-        ..lineTo(-s, s * 0.75)
-        ..close();
-      canvas.drawPath(tri, droneBodyPaint);
-      canvas.drawCircle(Offset.zero, 1.3 * scale, droneCorePaint);
-      canvas.restore();
-    }
-    canvas.restore();
-  }
-
-  canvas.restore();
-}
-
 class _StarSpec {
   const _StarSpec({
     required this.nx,
@@ -1740,3 +1499,51 @@ class CoreStarfieldPainter extends CustomPainter {
       oldDelegate.nebulaIntensity != nebulaIntensity ||
       oldDelegate.centerAlignment != centerAlignment;
 }
+
+/// Desenha a geometria 3D real do núcleo U.L.T.R.O.N. (icosaedro + esfera geodésica).
+void paintUltronCoreGeometry(
+  Canvas canvas,
+  Size size,
+  double time,
+  double energy, {
+  Color accentColor = const Color(0xFFD92332),
+}) =>
+    _paintGeodesicCore(
+      canvas,
+      size,
+      time,
+      energy,
+      accentColor: accentColor,
+    );
+
+/// Desenha a geometria 3D real do núcleo J.A.R.V.I.S. (dodecaedro + 3 anéis HUD giroscópicos).
+void paintJarvisCoreGeometry(
+  Canvas canvas,
+  Size size,
+  double time,
+  double energy, {
+  Color accentColor = const Color(0xFF3E8FBF),
+}) =>
+    _paintJarvisCore(
+      canvas,
+      size,
+      time,
+      energy,
+      accentColor: accentColor,
+    );
+
+/// Desenha a geometria 3D real do núcleo V.I.S.Ã.O. (cristal lapidado Joia da Mente + duplas hélices).
+void paintVisaoCoreGeometry(
+  Canvas canvas,
+  Size size,
+  double time,
+  double energy, {
+  Color accentColor = const Color(0xFFF5A623),
+}) =>
+    _paintVisaoCore(
+      canvas,
+      size,
+      time,
+      energy,
+      accentColor: accentColor,
+    );

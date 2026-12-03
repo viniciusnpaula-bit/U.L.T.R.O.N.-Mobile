@@ -558,4 +558,78 @@ void main() {
     expect(controller.isCapturing, isFalse);
     expect(capture.isRunning, isFalse);
   });
+
+  test(
+      'continuous mode triggers onWakeWordConfirmed on wake-only phrase ("ei ultron") and dispatches following command',
+      () async {
+    final gate = await _unlockedGate();
+    final capture = _FakeAudioCaptureSource();
+    var replyIndex = 0;
+    final sttReplies = ['ei ultron', 'que horas são'];
+
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((req) async {
+      await req.drain<void>();
+      final text =
+          replyIndex < sttReplies.length ? sttReplies[replyIndex++] : '';
+      req.response
+        ..statusCode = 200
+        ..headers.contentType = ContentType.json
+        ..write(jsonEncode({'text': text}));
+      await req.response.close();
+    });
+
+    final stt = GroqWhisperSttService(
+      config: SttConfig(
+        endpointUrl: 'http://127.0.0.1:${server.port}/transcriptions',
+        apiKey: 'gsk_test',
+      ),
+    );
+    final voice = VoiceService(tts: _FakeTts());
+    final transcripts = <String>[];
+    var wakeConfirmCount = 0;
+    final controller = VoicePipelineController(
+      gate: gate,
+      capture: capture,
+      stt: stt,
+      voiceService: voice,
+      vadSegmenter: VadSegmenter(
+        sampleRate: 16000,
+        speechThreshold: 50.0,
+        preSpeechDuration: const Duration(milliseconds: 20),
+        silenceHangover: const Duration(milliseconds: 20),
+      ),
+      onWakeWordConfirmed: () async {
+        wakeConfirmCount += 1;
+      },
+      onTranscript: transcripts.add,
+    );
+    addTearDown(() async {
+      controller.dispose();
+      await capture.close();
+    });
+
+    expect(await controller.startContinuousListening(), isTrue);
+
+    // 1) "ei ultron" -> confirma com som e abre janela de continuidade sem enviar texto vazio.
+    capture.emitFrame(_pcmFrame(samples: 320, amplitude: 700));
+    capture.emitFrame(_pcmFrame(samples: 320, amplitude: 700));
+    capture.emitFrame(_pcmFrame(samples: 320, amplitude: 0));
+    capture.emitFrame(_pcmFrame(samples: 320, amplitude: 0));
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+
+    expect(wakeConfirmCount, 1);
+    expect(controller.isContinuityWindowActive, isTrue);
+    expect(transcripts, isEmpty);
+
+    // 2) Comando falado logo em seguida na janela de continuidade.
+    capture.emitFrame(_pcmFrame(samples: 320, amplitude: 700));
+    capture.emitFrame(_pcmFrame(samples: 320, amplitude: 700));
+    capture.emitFrame(_pcmFrame(samples: 320, amplitude: 0));
+    capture.emitFrame(_pcmFrame(samples: 320, amplitude: 0));
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+
+    expect(transcripts, ['que horas são']);
+  });
 }

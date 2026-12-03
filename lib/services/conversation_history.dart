@@ -295,7 +295,7 @@ class ConversationHistory {
     'minha', 'seu', 'sua', 'isso', 'isto', 'esse', 'essa', 'esta', 'este',
     'ser', 'estar', 'ter', 'foi', 'era', 'sao', 'tem', 'mais', 'muito',
     'ja', 'so', 'nao', 'sim', 'mas', 'ou', 'se', 'ao', 'aos', 'sobre',
-    'ultron', 'jarvis', 'edith', 'visao', 'ola', 'oi', 'ei',
+    'ultron', 'jarvis', 'visao', 'ola', 'oi', 'ei',
   };
 
   static Set<String> _tokenize(String text) {

@@ -4,12 +4,20 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import org.json.JSONArray
 import org.json.JSONObject
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+
+data class BackgroundAiProvider(
+    val name: String,
+    val baseUrl: String,
+    val apiKey: String,
+    val model: String,
+)
 
 data class BackgroundVoiceConfig(
     val sttUrl: String = "",
@@ -19,6 +27,7 @@ data class BackgroundVoiceConfig(
     val aiBaseUrl: String = "https://text.pollinations.ai/openai",
     val aiKey: String = "",
     val aiModel: String = "openai",
+    val aiProviders: List<BackgroundAiProvider> = emptyList(),
     val fishEnabled: Boolean = false,
     val fishKey: String = "",
     val fishRefId: String = "",
@@ -54,6 +63,16 @@ object BackgroundVoiceConfigStore {
                 .putString(KEY_WAKE_PROFILE_PLAIN, resolvedProfile.id)
                 .apply()
 
+            val providersArr = JSONArray().apply {
+                for (p in cfg.aiProviders) {
+                    put(JSONObject().apply {
+                        put("name", p.name)
+                        put("baseUrl", p.baseUrl)
+                        put("apiKey", p.apiKey)
+                        put("model", p.model)
+                    })
+                }
+            }
             val json = JSONObject().apply {
                 put("sttUrl", cfg.sttUrl)
                 put("sttKey", cfg.sttKey)
@@ -62,6 +81,7 @@ object BackgroundVoiceConfigStore {
                 put("aiBaseUrl", cfg.aiBaseUrl)
                 put("aiKey", cfg.aiKey)
                 put("aiModel", cfg.aiModel)
+                put("aiProviders", providersArr)
                 put("fishEnabled", cfg.fishEnabled)
                 put("fishKey", cfg.fishKey)
                 put("fishRefId", cfg.fishRefId)
@@ -122,6 +142,23 @@ object BackgroundVoiceConfigStore {
             val obj = JSONObject(raw)
             val wakeProf = obj.optString("wakeWordProfile", fallbackProfile).ifBlank { fallbackProfile }
             WakeWordMatcher.setActiveProfileById(wakeProf)
+            val providersJson = obj.optJSONArray("aiProviders")
+            val loadedProviders = ArrayList<BackgroundAiProvider>()
+            if (providersJson != null) {
+                for (i in 0 until providersJson.length()) {
+                    val pObj = providersJson.optJSONObject(i) ?: continue
+                    val pBase = pObj.optString("baseUrl", "").trim()
+                    if (pBase.isEmpty()) continue
+                    loadedProviders.add(
+                        BackgroundAiProvider(
+                            name = pObj.optString("name", "IA"),
+                            baseUrl = pBase,
+                            apiKey = pObj.optString("apiKey", ""),
+                            model = pObj.optString("model", ""),
+                        ),
+                    )
+                }
+            }
 
             BackgroundVoiceConfig(
                 sttUrl = obj.optString("sttUrl", ""),
@@ -131,6 +168,7 @@ object BackgroundVoiceConfigStore {
                 aiBaseUrl = obj.optString("aiBaseUrl", "https://text.pollinations.ai/openai"),
                 aiKey = obj.optString("aiKey", ""),
                 aiModel = obj.optString("aiModel", "openai"),
+                aiProviders = loadedProviders,
                 fishEnabled = obj.optBoolean("fishEnabled", false),
                 fishKey = obj.optString("fishKey", ""),
                 fishRefId = obj.optString("fishRefId", ""),

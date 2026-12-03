@@ -54,7 +54,7 @@ void main() {
       expect(WakeWord.contains('Bom dia pessoal'), isFalse);
     });
 
-    test('supports Jarvis, Edith, and Visão profiles with aliases and Levenshtein <= 1', () {
+    test('supports Jarvis and Visão profiles with aliases and Levenshtein <= 1', () {
       // Jarvis
       WakeWord.setActiveProfile(WakeWordProfile.jarvis);
       expect(WakeWord.contains('Ei Jarvis ligar a lanterna'), isTrue);
@@ -62,14 +62,6 @@ void main() {
       expect(WakeWord.contains('Fala Djarvis abrir agenda'), isTrue);
       expect(WakeWord.contains('Jarvis'), isTrue);
       expect(WakeWord.contains('Ei Ultron ligar a lanterna'), isFalse);
-
-      // Edith
-      WakeWord.setActiveProfile(WakeWordProfile.edith);
-      expect(WakeWord.contains('Ei Edith status do sistema'), isTrue);
-      expect(WakeWord.contains('Oi Edite ler mensagens'), isTrue);
-      expect(WakeWord.contains('Fala Edit tocar música'), isTrue);
-      expect(WakeWord.contains('Edith'), isTrue);
-      expect(WakeWord.contains('Ei Jarvis status do sistema'), isFalse);
 
       // Visão
       WakeWord.setActiveProfile(WakeWordProfile.visao);
@@ -90,10 +82,6 @@ void main() {
         WakeWordProfile.jarvis,
       );
       expect(
-        WakeWord.detectProfile('Ok Edite ler notificações'),
-        WakeWordProfile.edith,
-      );
-      expect(
         WakeWord.detectProfile('Fala Visão criar lembrete'),
         WakeWordProfile.visao,
       );
@@ -112,10 +100,6 @@ void main() {
       expect(
         WakeWord.extractCommand('Ei Jarvis, tocar rock no spotify'),
         'tocar rock no spotify',
-      );
-      expect(
-        WakeWord.extractCommand('Ok Edite, verificar bateria'),
-        'verificar bateria',
       );
       expect(
         WakeWord.extractCommand('Oi Visão, como está o clima hoje?'),

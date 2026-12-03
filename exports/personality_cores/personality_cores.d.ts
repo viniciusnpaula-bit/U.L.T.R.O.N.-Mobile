@@ -1,4 +1,4 @@
-export type PersonaCoreId = 'ultron' | 'jarvis' | 'visao' | 'edith';
+export type PersonaCoreId = 'ultron' | 'jarvis' | 'visao';
 
 export interface PersonaCoreSpec {
   readonly id: PersonaCoreId;

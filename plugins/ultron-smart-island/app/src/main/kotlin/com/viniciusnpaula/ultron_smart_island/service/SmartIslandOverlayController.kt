@@ -69,10 +69,12 @@ import com.viniciusnpaula.ultron_smart_island.model.SmartIslandStateStore
 import com.viniciusnpaula.ultron_smart_island.model.SpringProfile
 import com.viniciusnpaula.ultron_smart_island.ui.AppIconCache
 import com.viniciusnpaula.ultron_smart_island.ui.ChargingRingView
+import com.viniciusnpaula.ultron_smart_island.ui.CollectionGridHelper
 import com.viniciusnpaula.ultron_smart_island.ui.IslandBackgroundDrawable
 import com.viniciusnpaula.ultron_smart_island.ui.IslandDesignTokens
 import com.viniciusnpaula.ultron_smart_island.ui.LedMatrixTickView
 import com.viniciusnpaula.ultron_smart_island.ui.LiquidChargeBarView
+import com.viniciusnpaula.ultron_smart_island.ui.MicroOrbView
 import com.viniciusnpaula.ultron_smart_island.ui.PersonaConstellationView
 import com.viniciusnpaula.ultron_smart_island.ui.UnlockScanView
 import com.viniciusnpaula.ultron_smart_island.ui.WavySeekBarView
@@ -126,11 +128,18 @@ class SmartIslandOverlayController(
     private var subtitleView: TextView? = null
     private var notifGroupBadge: TextView? = null
     private var ledMatrixTickView: LedMatrixTickView? = null
+    private var leftWaveformView: MiniWaveformView? = null
     private var waveformView: MiniWaveformView? = null
+    private var microOrbView: MicroOrbView? = null
     private var companionRightView: View? = null
     private var dragPreviewBanner: TextView? = null
 
     private var mediaProgressContainer: LinearLayout? = null
+    private var mediaTopTransportRow: LinearLayout? = null
+    private var mediaDualDividerView: View? = null
+    private var mediaDualBottomBox: LinearLayout? = null
+    private var mediaQuickActionsRow: LinearLayout? = null
+    private var mediaCollectionsGrid: LinearLayout? = null
     private var mediaLyricsText: TextView? = null
     private var wavySeekBar: WavySeekBarView? = null
     private var mediaElapsedText: TextView? = null
@@ -145,6 +154,8 @@ class SmartIslandOverlayController(
     private var replyContainer: LinearLayout? = null
     private var replyEditText: EditText? = null
     private var actionsRow: LinearLayout? = null
+
+    private var compactMediaShowAssistantStatus: Boolean = false
 
     private var springX: SpringAnimation? = null
     private var springY: SpringAnimation? = null
@@ -397,10 +408,17 @@ class SmartIslandOverlayController(
             subtitleView = null
             notifGroupBadge = null
             ledMatrixTickView = null
+            leftWaveformView = null
             waveformView = null
+            microOrbView = null
             companionRightView = null
             dragPreviewBanner = null
             mediaProgressContainer = null
+            mediaTopTransportRow = null
+            mediaDualDividerView = null
+            mediaDualBottomBox = null
+            mediaQuickActionsRow = null
+            mediaCollectionsGrid = null
             mediaLyricsText = null
             wavySeekBar = null
             mediaElapsedText = null
@@ -676,7 +694,7 @@ class SmartIslandOverlayController(
             }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(IslandDesignTokens.PERSONA_EDITH)
+                setColor(IslandDesignTokens.POWER_CHARGING)
             }
             visibility = View.GONE
         }
@@ -758,11 +776,50 @@ class SmartIslandOverlayController(
             visibility = View.GONE
         }
 
+        val leftWaveform = MiniWaveformView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(14)).apply {
+                marginEnd = dp(7)
+            }
+            visibility = View.GONE
+        }
+
         val waveform = MiniWaveformView(context).apply {
             layoutParams = LinearLayout.LayoutParams(dp(26), dp(15)).apply {
                 marginStart = dp(8)
             }
             visibility = View.GONE
+        }
+
+        val microOrb = MicroOrbView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply {
+                marginStart = dp(6)
+            }
+            onSingleTap = {
+                if (config.audioAndAI.micMuted) {
+                    Toast.makeText(
+                        context,
+                        "Microfone silenciado pela ilha.",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    sendCoreVoiceIntent(ACTION_ISLAND_BARGE_IN)
+                }
+            }
+            onDoubleTap = {
+                val coreModeNow = currentSnapshot.coreState.mode
+                if (coreModeNow == IslandMode.SPEAKING || coreModeNow == IslandMode.LISTENING) {
+                    performHardStop()
+                    sendCoreVoiceIntent(ACTION_ISLAND_MUTE_TTS)
+                } else {
+                    MediaSessionTracker.togglePlayPause()
+                }
+            }
+            onHorizontalSwipe = {
+                if (!expanded && currentSnapshot.resolved.primary == ActivityKind.MEDIA) {
+                    compactMediaShowAssistantStatus = !compactMediaShowAssistantStatus
+                    refreshLayoutAndRender()
+                }
+            }
         }
 
         val compRight = View(context).apply {
@@ -793,17 +850,24 @@ class SmartIslandOverlayController(
         headerRow.addView(micBadge)
         headerRow.addView(privacyDot)
         headerRow.addView(thumbFrame)
+        headerRow.addView(leftWaveform)
         headerRow.addView(textsCol)
         headerRow.addView(groupBadge)
         headerRow.addView(ledMatrix)
         headerRow.addView(waveform)
+        headerRow.addView(microOrb)
         headerRow.addView(compRight)
 
-        // Faixa Inferior de Mídia (Letra sincronizada + WavySeekBarView + timestamps tabulares)
+        // Faixa Inferior de Mídia (Letra sincronizada + Controles de transporte + WavySeekBarView + timestamps)
         val mediaProgBox = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            setPadding(0, dp(8), 0, dp(2))
+            setPadding(0, dp(6), 0, dp(2))
+        }
+        val topTransportRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(2), 0, dp(6))
         }
         val lyricsTv = TextView(context).apply {
             setTextColor(Color.parseColor("#E4E4EA"))
@@ -856,9 +920,37 @@ class SmartIslandOverlayController(
         }
         timeRow.addView(elapsedTv)
         timeRow.addView(durationTv)
+        mediaProgBox.addView(topTransportRow)
         mediaProgBox.addView(lyricsTv)
         mediaProgBox.addView(seek)
         mediaProgBox.addView(timeRow)
+
+        val dualDivider = View(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                1, // 1px #BFC7CE (10%)
+            ).apply {
+                topMargin = dp(8)
+                bottomMargin = dp(8)
+            }
+            setBackgroundColor(IslandDesignTokens.OBSIDIAN_HAIRLINE_10)
+            visibility = View.GONE
+        }
+
+        val dualBottomBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        val quickActionsRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        val collectionsGrid = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        dualBottomBox.addView(quickActionsRow)
+        dualBottomBox.addView(collectionsGrid)
 
         // Barra líquida de carregamento expandido + potência em Watts
         val chargeExpBox = LinearLayout(context).apply {
@@ -951,6 +1043,8 @@ class SmartIslandOverlayController(
         pill.addView(headerRow)
         pill.addView(previewBanner)
         pill.addView(mediaProgBox)
+        pill.addView(dualDivider)
+        pill.addView(dualBottomBox)
         pill.addView(chargeExpBox)
         pill.addView(launcherBox)
         pill.addView(quickBox)
@@ -988,10 +1082,17 @@ class SmartIslandOverlayController(
         subtitleView = subtitleTv
         notifGroupBadge = groupBadge
         ledMatrixTickView = ledMatrix
+        leftWaveformView = leftWaveform
         waveformView = waveform
+        microOrbView = microOrb
         companionRightView = compRight
         dragPreviewBanner = previewBanner
         mediaProgressContainer = mediaProgBox
+        mediaTopTransportRow = topTransportRow
+        mediaDualDividerView = dualDivider
+        mediaDualBottomBox = dualBottomBox
+        mediaQuickActionsRow = quickActionsRow
+        mediaCollectionsGrid = collectionsGrid
         mediaLyricsText = lyricsTv
         wavySeekBar = seek
         mediaElapsedText = elapsedTv
@@ -1584,10 +1685,15 @@ class SmartIslandOverlayController(
             textsColView?.visibility = View.GONE
             notifGroupBadge?.visibility = View.GONE
             ledMatrixTickView?.visibility = View.GONE
+            leftWaveformView?.visibility = View.GONE
+            leftWaveformView?.update(accentColor, false, 0f)
             waveformView?.visibility = View.GONE
-            waveformView?.update(accentColor, false)
+            waveformView?.update(accentColor, false, 0f)
+            microOrbView?.visibility = View.GONE
             companionRightView?.visibility = View.GONE
             mediaProgressContainer?.visibility = View.GONE
+            mediaDualDividerView?.visibility = View.GONE
+            mediaDualBottomBox?.visibility = View.GONE
             chargingExpandedBox?.visibility = View.GONE
             launcherContainer?.visibility = View.GONE
             quickPanelContainer?.visibility = View.GONE
@@ -1649,8 +1755,8 @@ class SmartIslandOverlayController(
             (primaryKind == ActivityKind.NONE ||
                 (primaryKind == ActivityKind.NOTIFICATION && activeNotif == null && activeSysEvent != null))
 
-        val thumbSizeDp = if (expanded && primaryKind == ActivityKind.MEDIA) 56 else if (expanded) 42 else 20
-        val thumbCornerDp = if (expanded && primaryKind == ActivityKind.MEDIA) 14 else 6
+        val thumbSizeDp = if (expanded && primaryKind == ActivityKind.MEDIA) 36 else if (expanded) 42 else 22
+        val thumbCornerDp = if (expanded && primaryKind == ActivityKind.MEDIA) 8 else 6
         val thumbBitmap = when (primaryKind) {
             ActivityKind.MEDIA -> media?.albumArt
             ActivityKind.NOTIFICATION -> activeNotif?.appIcon
@@ -1738,13 +1844,25 @@ class SmartIslandOverlayController(
                 View.GONE
             }
 
+        val showCompactMediaAssistant =
+            !expanded && primaryKind == ActivityKind.MEDIA && compactMediaShowAssistantStatus
         titleView?.apply {
-            text = if (launcherMode) "Atalhos rápidos" else lockDecision.title
-            textSize = if (expanded && primaryKind == ActivityKind.MEDIA) 15f else 13f
+            text = when {
+                launcherMode -> "Coleções"
+                showCompactMediaAssistant -> snapshot.coreState.title.ifBlank { snapshot.coreState.persona }
+                else -> lockDecision.title
+            }
+            textSize = if (expanded && primaryKind == ActivityKind.MEDIA) 14f else 13f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         }
         subtitleView?.apply {
-            text = if (launcherMode) "Toque em um app para abrir" else lockDecision.subtitle
-            textSize = if (expanded && primaryKind == ActivityKind.MEDIA) 13f else 11.5f
+            text = when {
+                launcherMode -> "Toque para abrir · Segure para reordenar"
+                showCompactMediaAssistant -> snapshot.coreState.subtitle
+                else -> lockDecision.subtitle
+            }
+            textSize = if (expanded && primaryKind == ActivityKind.MEDIA) 12f else 11.5f
             visibility = if (expanded || primaryKind != ActivityKind.NONE) {
                 View.VISIBLE
             } else {
@@ -1773,23 +1891,46 @@ class SmartIslandOverlayController(
             ledMatrixTickView?.visibility = View.GONE
         }
 
-        // Equalizador 5 barras no estado minimizado e IA ativa
+        // Espectro reativo uAudioLevel à esquerda (mídia compacta) e micro-orbe interativo à direita
         val aiAudioActive = primaryKind == ActivityKind.ULTRON_ACTIVE &&
             (coreMode == IslandMode.LISTENING || coreMode == IslandMode.SPEAKING)
-        if (!hardStopping && !launcherMode && !lockDecision.hideActions) {
-            if (primaryKind == ActivityKind.MEDIA && media != null && !expanded) {
-                waveformView?.visibility = View.VISIBLE
-                waveformView?.update(accentColor, media.isPlaying && screenInteractive)
-            } else if (aiAudioActive) {
-                waveformView?.visibility = View.VISIBLE
-                waveformView?.update(accentColor, screenInteractive)
-            } else {
-                waveformView?.visibility = View.GONE
-                waveformView?.update(accentColor, false)
-            }
-        } else if (!hardStopping) {
+        val showCompactMediaSpectrum = !hardStopping &&
+            !launcherMode &&
+            !lockDecision.hideActions &&
+            primaryKind == ActivityKind.MEDIA &&
+            media != null &&
+            !expanded
+        if (showCompactMediaSpectrum) {
+            leftWaveformView?.visibility = View.VISIBLE
+            leftWaveformView?.update(
+                color = accentColor,
+                isPlaying = media!!.isPlaying && screenInteractive,
+                level = snapshot.audioLevel,
+            )
             waveformView?.visibility = View.GONE
-            waveformView?.update(accentColor, false)
+            waveformView?.update(accentColor, false, 0f)
+        } else {
+            leftWaveformView?.visibility = View.GONE
+            leftWaveformView?.update(accentColor, false, 0f)
+            if (!hardStopping && !launcherMode && !lockDecision.hideActions && aiAudioActive) {
+                waveformView?.visibility = View.VISIBLE
+                waveformView?.update(accentColor, screenInteractive, snapshot.audioLevel)
+            } else if (!hardStopping) {
+                waveformView?.visibility = View.GONE
+                waveformView?.update(accentColor, false, 0f)
+            }
+        }
+
+        // Micro-orbe sempre visível à direita no modo compacto
+        if (!expanded && !inlineReplyMode && !lockDecision.hideActions) {
+            microOrbView?.visibility = View.VISIBLE
+            microOrbView?.update(
+                accent = personaAccent,
+                level = snapshot.audioLevel,
+                listening = coreMode == IslandMode.LISTENING || coreMode == IslandMode.SPEAKING,
+            )
+        } else {
+            microOrbView?.visibility = View.GONE
         }
 
         // Companion Bubble em Modo Split (posicionável Esquerda ou Direita)
@@ -1823,19 +1964,27 @@ class SmartIslandOverlayController(
             companionRightView?.visibility = View.GONE
         }
 
-        // Faixa 3 do Card Maximizado de Mídia (Letras + WavySeekBarView + timestamps)
-        if (expanded &&
+        // Camada dupla simultânea quando expandido com mídia tocando:
+        // Topo: capa 36x36dp + título 1 linha + controles de transporte + seekbar
+        // Divisor: 1px #BFC7CE (10%)
+        // Base: ações rápidas (Voz, Nota .md, Telemetria, Shizuku) + grid de coleções
+        val showExpandedDualMedia = expanded &&
             !launcherMode &&
             !quickPanelMode &&
             !inlineReplyMode &&
             primaryKind == ActivityKind.MEDIA &&
             media != null &&
             !lockDecision.hideActions
-        ) {
+        if (showExpandedDualMedia) {
             mediaProgressContainer?.visibility = View.VISIBLE
+            mediaDualDividerView?.visibility = View.VISIBLE
+            mediaDualBottomBox?.visibility = View.VISIBLE
+            populateMediaDualLayer(media!!, accentColor, personaAccent)
             updateMediaProgressViews(media.estimatedPositionMs(), media.durationMs, media)
         } else {
             mediaProgressContainer?.visibility = View.GONE
+            mediaDualDividerView?.visibility = View.GONE
+            mediaDualBottomBox?.visibility = View.GONE
         }
 
         // Cartão expandido de energia
@@ -1891,7 +2040,7 @@ class SmartIslandOverlayController(
         val row = actionsRow
         if (row != null) {
             row.removeAllViews()
-            if (expanded && !inlineReplyMode && !lockDecision.hideActions) {
+            if (expanded && !inlineReplyMode && !lockDecision.hideActions && !showExpandedDualMedia) {
                 row.visibility = View.VISIBLE
                 row.orientation = LinearLayout.HORIZONTAL
                 row.gravity = Gravity.CENTER_VERTICAL
@@ -1971,95 +2120,231 @@ class SmartIslandOverlayController(
         }
     }
 
-    private fun populateLauncherTray(box: LinearLayout, snapshot: IslandSnapshot) {
-        val candidates = linkedSetOf<String>()
-        config.tools.launcherApps.take(6).forEach { candidates.add(it) }
-        snapshot.recentApps.take(4).forEach { candidates.add(it) }
+    private fun populateMediaDualLayer(
+        media: MediaActivity,
+        accentColor: Int,
+        personaAccent: Int,
+    ) {
+        val transportRow = mediaTopTransportRow
+        if (transportRow != null) {
+            transportRow.removeAllViews()
+            if (config.tools.quickPanelEnabled) {
+                transportRow.addView(
+                    buildPillIconButton(
+                        R.drawable.ic_island_controls,
+                        "Controles",
+                        IslandDesignTokens.OBSIDIAN_STEEL_60,
+                    ) {
+                        quickPanelMode = true
+                        launcherMode = false
+                        refreshLayoutAndRender()
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
+                            marginEnd = dp(8)
+                        }
+                    },
+                )
+            }
+            val customLabel = media.customActionLabel
+            if (!customLabel.isNullOrBlank()) {
+                transportRow.addView(
+                    buildPillActionButton(customLabel, IslandDesignTokens.OBSIDIAN_STEEL_60) {
+                        MediaSessionTracker.triggerPrimaryCustomAction()
+                    }.apply {
+                        minHeight = dp(32)
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            dp(32),
+                        ).apply {
+                            marginEnd = dp(8)
+                        }
+                    },
+                )
+            }
+            transportRow.addView(
+                buildPillIconButton(
+                    R.drawable.ic_island_prev,
+                    "Faixa anterior",
+                    IslandDesignTokens.OBSIDIAN_STEEL_60,
+                ) {
+                    MediaSessionTracker.skipToPrevious()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+                },
+            )
+            transportRow.addView(
+                buildCircularGlassPlayButton(
+                    isPlaying = media.isPlaying,
+                    accentColor = media.dominantColor,
+                ) {
+                    MediaSessionTracker.togglePlayPause()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+                        marginStart = dp(10)
+                        marginEnd = dp(10)
+                    }
+                },
+            )
+            transportRow.addView(
+                buildPillIconButton(
+                    R.drawable.ic_island_next,
+                    "Próxima faixa",
+                    IslandDesignTokens.OBSIDIAN_STEEL_60,
+                ) {
+                    MediaSessionTracker.skipToNext()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+                },
+            )
+        }
 
-        val packages = candidates.take(8)
-        if (packages.isEmpty()) {
-            box.addView(TextView(context).apply {
-                text = "Escolha seus favoritos na aba Ajustes."
-                setTextColor(IslandDesignTokens.TEXT_SECONDARY)
-                textSize = 11.5f
+        val quickRow = mediaQuickActionsRow
+        if (quickRow != null) {
+            quickRow.removeAllViews()
+            val quickButtons = listOf(
+                Triple("Voz", personaAccent) {
+                    if (config.audioAndAI.micMuted) {
+                        Toast.makeText(
+                            context,
+                            "Microfone silenciado pela ilha.",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    } else {
+                        sendCoreVoiceIntent(ACTION_ISLAND_BARGE_IN)
+                    }
+                },
+                Triple("Nota .md", IslandDesignTokens.OBSIDIAN_STEEL_60) {
+                    triggerCoreQuickAction("quick_note")
+                },
+                Triple("Telemetria", IslandDesignTokens.OBSIDIAN_STEEL_60) {
+                    triggerCoreQuickAction("open_telemetry")
+                },
+                Triple("Shizuku", IslandDesignTokens.OBSIDIAN_STEEL_60) {
+                    triggerCoreQuickAction("open_shizuku")
+                },
+            )
+            quickButtons.forEachIndexed { idx, (label, bgColor, action) ->
+                val chip = buildDualQuickActionChip(label, bgColor, idx == 0, action)
+                chip.layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    dp(32),
+                    1f,
+                ).apply {
+                    if (idx > 0) marginStart = dp(6)
+                }
+                quickRow.addView(chip)
+            }
+        }
+
+        val grid = mediaCollectionsGrid
+        if (grid != null) {
+            CollectionGridHelper.populateGrid(
+                context = context,
+                container = grid,
+                packages = config.tools.launcherApps.take(8),
+                accentColor = personaAccent,
+                columns = 5,
+                onLaunchApp = { pkg -> launchAppPackage(pkg) },
+                onUpdatePackages = { updatedPkgs ->
+                    val next = config.copy(tools = config.tools.copy(launcherApps = updatedPkgs))
+                    config = next
+                    SmartIslandConfigStore.save(context, next)
+                    refreshLayoutAndRender()
+                },
+                onAddClick = { openCollectionPickerInApp() },
+            )
+        }
+    }
+
+    private fun buildDualQuickActionChip(
+        label: String,
+        bgColor: Int,
+        isPrimary: Boolean,
+        onClick: () -> Unit,
+    ): LinearLayout {
+        val fgColor = if (isPrimary && IslandDesignTokens.relativeLuminance(bgColor) > 0.45f) {
+            Color.rgb(12, 14, 18)
+        } else {
+            IslandDesignTokens.TEXT_PRIMARY
+        }
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(bgColor)
+                if (!isPrimary) {
+                    setStroke(1, IslandDesignTokens.OBSIDIAN_HAIRLINE_15)
+                }
+            }
+            addView(TextView(context).apply {
+                text = label
+                setTextColor(fgColor)
+                textSize = 10.5f
+                typeface = Typeface.DEFAULT_BOLD
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
             })
-            return
-        }
-
-        val chunked = packages.chunked(4)
-        for ((rowIdx, group) in chunked.withIndex()) {
-            val line = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                if (rowIdx > 0) setPadding(0, dp(8), 0, 0)
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                onClick()
             }
-            for (colIdx in 0 until 4) {
-                if (colIdx >= group.size) {
-                    line.addView(View(context).apply {
-                        layoutParams = LinearLayout.LayoutParams(0, dp(1), 1f).apply {
-                            if (colIdx > 0) marginStart = dp(8)
-                        }
-                    })
-                    continue
-                }
-                val pkg = group[colIdx]
-                val label = resolveAppShortLabel(pkg)
-                val tile = LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    gravity = Gravity.CENTER
-                    setPadding(dp(4), dp(8), dp(4), dp(8))
-                    layoutParams = LinearLayout.LayoutParams(
-                        0,
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        1f,
-                    ).apply {
-                        if (colIdx > 0) marginStart = dp(8)
-                    }
-                    background = GradientDrawable().apply {
-                        cornerRadius = dp(12).toFloat()
-                        setColor(IslandDesignTokens.TILE_SURFACE)
-                        setStroke(dp(1), IslandDesignTokens.TILE_BORDER_SUBTLE)
-                    }
-                    setOnClickListener {
-                        it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                        launchAppPackage(pkg)
-                    }
-                }
-                attachPressFeedback(tile)
-
-                val iconView = ImageView(context).apply {
-                    layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    applyCircularOutline(this, dp(8).toFloat())
-                }
-                val cached = AppIconCache.getCachedBitmap(pkg)
-                if (cached != null) {
-                    iconView.setImageBitmap(cached)
-                } else {
-                    iconView.setImageResource(R.drawable.ic_island_apps)
-                    iconView.imageTintList = ColorStateList.valueOf(IslandDesignTokens.TEXT_SECONDARY)
-                    AppIconCache.loadBitmapAsync(context, pkg, 64) { bmp ->
-                        if (bmp != null) {
-                            iconView.imageTintList = null
-                            iconView.setImageBitmap(bmp)
-                        }
-                    }
-                }
-
-                val nameTv = TextView(context).apply {
-                    text = label
-                    setTextColor(IslandDesignTokens.TEXT_PRIMARY)
-                    textSize = 10f
-                    gravity = Gravity.CENTER
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                    setPadding(0, dp(5), 0, 0)
-                }
-                tile.addView(iconView)
-                tile.addView(nameTv)
-                line.addView(tile)
-            }
-            box.addView(line)
+            attachPressFeedback(this)
         }
+    }
+
+    private fun triggerCoreQuickAction(action: String) {
+        expanded = false
+        launcherMode = false
+        refreshLayoutAndRender()
+        try {
+            val launch = context.packageManager.getLaunchIntentForPackage(
+                SignatureVerifier.CORE_PACKAGE_NAME,
+            )
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                launch.putExtra("ultron_island_quick_action", action)
+                context.startActivity(launch)
+            } else {
+                Toast.makeText(context, "U.L.T.R.O.N. Core não encontrado.", Toast.LENGTH_SHORT).show()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun openCollectionPickerInApp() {
+        expanded = false
+        launcherMode = false
+        refreshLayoutAndRender()
+        try {
+            val intent = Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                putExtra(MainActivity.EXTRA_OPEN_TAB, "tools")
+                putExtra(MainActivity.EXTRA_OPEN_COLLECTION_PICKER, true)
+            }
+            context.startActivity(intent)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun populateLauncherTray(box: LinearLayout, snapshot: IslandSnapshot) {
+        val personaAccent = IslandDesignTokens.personaColor(snapshot.coreState.persona)
+        CollectionGridHelper.populateGrid(
+            context = context,
+            container = box,
+            packages = config.tools.launcherApps.take(8),
+            accentColor = personaAccent,
+            columns = 5,
+            onLaunchApp = { pkg -> launchAppPackage(pkg) },
+            onUpdatePackages = { updatedPkgs ->
+                val next = config.copy(tools = config.tools.copy(launcherApps = updatedPkgs))
+                config = next
+                SmartIslandConfigStore.save(context, next)
+                refreshLayoutAndRender()
+            },
+            onAddClick = { openCollectionPickerInApp() },
+        )
     }
 
     private fun resolveAppShortLabel(pkg: String): String {
@@ -2710,7 +2995,14 @@ class SmartIslandOverlayController(
                         layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
                     },
                 )
-                bottomRow.addView(buildPillActionButton("U.L.T.R.O.N.", IslandDesignTokens.PERSONA_ULTRON) {
+                val activePersonaName = snapshot.coreState.persona
+                val activeLabel = when {
+                    activePersonaName.contains("JARVIS", ignoreCase = true) -> "J.A.R.V.I.S."
+                    activePersonaName.contains("VIS", ignoreCase = true) -> "V.I.S.Ã.O."
+                    else -> "U.L.T.R.O.N."
+                }
+                val activeBtnColor = IslandDesignTokens.personaColor(activePersonaName)
+                bottomRow.addView(buildPillActionButton(activeLabel, activeBtnColor) {
                     launchCoreApp()
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {

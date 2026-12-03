@@ -29,6 +29,10 @@ class SpeechText {
   );
   static final RegExp _ultronDotted =
       RegExp(r'U\.?\s?L\.?\s?T\.?\s?R\.?\s?O\.?\s?N\.?', caseSensitive: false);
+  static final RegExp _jarvisDotted =
+      RegExp(r'J\.?\s?A\.?\s?R\.?\s?V\.?\s?I\.?\s?S\.?', caseSensitive: false);
+  static final RegExp _visaoDotted =
+      RegExp(r'V\.?\s?I\.?\s?S\.?\s?[ÃA]\.?\s?O\.?', caseSensitive: false);
   static final RegExp _bullet = RegExp(r'^\s*(?:[-*•▪►]|\d{1,2}[.)])\s+');
   static final RegExp _heading = RegExp(r'^\s*#{1,6}\s*');
   static final RegExp _quote = RegExp(r'^\s*>\s?');
@@ -45,6 +49,8 @@ class SpeechText {
     text = text.replaceAll(_url, 'link na tela');
     text = text.replaceAll(_actionTag, ' ');
     text = text.replaceAll(_ultronDotted, 'Ultron');
+    text = text.replaceAll(_jarvisDotted, 'Jarvis');
+    text = text.replaceAll(_visaoDotted, 'Visão');
     text = text.replaceAll(_emoji, ' ');
 
     final lines = text.split(RegExp(r'\r?\n'));
@@ -158,13 +164,6 @@ enum WakeWordProfile {
     minLength: 4,
     maxLength: 8,
   ),
-  edith(
-    id: 'edith',
-    label: 'Edith',
-    target: 'edith',
-    minLength: 4,
-    maxLength: 7,
-  ),
   visao(
     id: 'visao',
     label: 'Visão',
@@ -192,7 +191,8 @@ enum WakeWordProfile {
     for (final profile in WakeWordProfile.values) {
       if (profile.id == clean ||
           WakeWord.normalize(profile.label) == clean ||
-          (profile == WakeWordProfile.visao && clean == 'vision')) {
+          (profile == WakeWordProfile.visao &&
+              (clean == 'vision' || clean == 'amber'))) {
         return profile;
       }
     }
@@ -242,15 +242,6 @@ class WakeWord {
       'yarvis',
       'garvis',
       'jarbas',
-    },
-    WakeWordProfile.edith: {
-      'edith',
-      'edite',
-      'edit',
-      'editi',
-      'edid',
-      'hedith',
-      'eddy',
     },
     WakeWordProfile.visao: {
       'visao',

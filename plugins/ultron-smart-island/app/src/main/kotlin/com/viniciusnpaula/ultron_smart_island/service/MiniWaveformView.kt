@@ -26,6 +26,7 @@ class MiniWaveformView(context: Context) : View(context) {
     private var screenInteractive = true
     private var flatlined = false
     private var phase = 0f
+    private var audioLevel = 0f
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -42,15 +43,19 @@ class MiniWaveformView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun update(color: Int, isPlaying: Boolean) {
+    @JvmOverloads
+    fun update(color: Int, isPlaying: Boolean, level: Float = audioLevel) {
         val colorChanged = barPaint.color != color
         barPaint.color = color
         val playChanged = playing != isPlaying
         playing = isPlaying
+        val clamped = level.coerceIn(0f, 1f)
+        val levelChanged = kotlin.math.abs(audioLevel - clamped) > 0.02f
+        audioLevel = clamped
         if (playChanged) {
             syncTicker()
         }
-        if (colorChanged || playChanged) {
+        if (colorChanged || playChanged || levelChanged) {
             invalidate()
         }
     }
@@ -122,7 +127,8 @@ class MiniWaveformView(context: Context) : View(context) {
         for (i in 0 until barCount) {
             val barH = if (playing) {
                 val wave = (sin((phase + i * 1.05f).toDouble()) + 1.0) / 2.0
-                val fraction = (0.28 + wave * 0.72).toFloat()
+                val energyGain = (0.58f + audioLevel * 0.42f).coerceIn(0.45f, 1.0f)
+                val fraction = ((0.24 + wave * 0.76) * energyGain).toFloat()
                 (h * fraction).coerceAtLeast(restingPx)
             } else {
                 when (i) {

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../services/desktop_pairing_service.dart';
 import '../../services/obsidian_service.dart';
 import '../../services/signal_ledger_service.dart';
 import '../../services/skill_bridge_service.dart';
@@ -15,6 +16,9 @@ class DesktopSection extends StatefulWidget {
     required this.listenerRunning,
     required this.onOpenPairingScreen,
     required this.onRunSlashCommand,
+    this.connectionStatus,
+    this.checkingConnection = false,
+    this.onVerifyConnection,
     this.signalLedger,
     this.onOpenSignalLedger,
     this.skillBridge,
@@ -29,6 +33,9 @@ class DesktopSection extends StatefulWidget {
   final bool listenerRunning;
   final VoidCallback onOpenPairingScreen;
   final Future<void> Function(String slashCommand) onRunSlashCommand;
+  final DesktopConnectionStatus? connectionStatus;
+  final bool checkingConnection;
+  final Future<void> Function()? onVerifyConnection;
   final SignalLedgerService? signalLedger;
   final VoidCallback? onOpenSignalLedger;
   final SkillBridgeService? skillBridge;
@@ -69,13 +76,30 @@ class _DesktopSectionState extends State<DesktopSection> {
 
   @override
   Widget build(BuildContext context) {
-    final active = widget.pcLanConfigured || widget.listenerRunning;
+    final status = widget.connectionStatus;
+    final paired = status?.isPaired ?? widget.pcLanConfigured;
+    final online = status?.isOnline ?? false;
+    final statusColor = online
+        ? UltronColors.positive
+        : paired
+            ? UltronColors.warning
+            : UltronColors.textMuted;
+    final statusTitle = online
+        ? 'PC conectado e online'
+        : paired
+            ? 'PC pareado, mas offline'
+            : 'Nenhum PC conectado';
+    final statusSubtitle = status?.detail ??
+        (paired
+            ? 'Pareado na rede local — toque em Verificar ou teste em Gerenciar.'
+            : 'Use QR Code ou link ultron://pair na mesma rede LAN ou Tailscale.');
+
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       children: [
         const UltronSectionLabel('Estado da ponte LAN / Tailscale'),
         UltronSurfaceCard(
-          highlighted: active,
+          highlighted: online,
           child: Row(
             children: [
               Container(
@@ -83,8 +107,7 @@ class _DesktopSectionState extends State<DesktopSection> {
                 height: 10,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color:
-                      active ? UltronColors.positive : UltronColors.textMuted,
+                  color: statusColor,
                 ),
               ),
               const SizedBox(width: 12),
@@ -93,9 +116,7 @@ class _DesktopSectionState extends State<DesktopSection> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      active
-                          ? 'Desktop pareado'
-                          : 'Nenhum Desktop pareado',
+                      statusTitle,
                       style: const TextStyle(
                         color: UltronColors.textPrimary,
                         fontSize: 14,
@@ -104,9 +125,7 @@ class _DesktopSectionState extends State<DesktopSection> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      active
-                          ? 'Assinatura HMAC-SHA256 pronta para comandos remotos.'
-                          : 'Use QR Code ou URI na mesma rede LAN ou Tailscale.',
+                      statusSubtitle,
                       style: const TextStyle(
                         color: UltronColors.textSecondary,
                         fontSize: 12,
@@ -115,9 +134,24 @@ class _DesktopSectionState extends State<DesktopSection> {
                   ],
                 ),
               ),
+              if (paired && widget.onVerifyConnection != null) ...[
+                IconButton(
+                  tooltip: 'Testar conexão com o PC agora',
+                  onPressed: widget.checkingConnection
+                      ? null
+                      : () => widget.onVerifyConnection!(),
+                  icon: widget.checkingConnection
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.refresh_rounded, size: 19),
+                ),
+              ],
               FilledButton(
                 onPressed: widget.onOpenPairingScreen,
-                child: Text(active ? 'Gerenciar' : 'Parear'),
+                child: Text(paired ? 'Gerenciar' : 'Parear QR'),
               ),
             ],
           ),

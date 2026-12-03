@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import '../ai/profile_registry.dart';
+
 class FreeProviderPreset {
   const FreeProviderPreset({
     required this.id,
@@ -921,8 +923,19 @@ class AiFailover {
     List<Map<String, String>> history = const [],
     String? systemPrompt,
     String? imageBase64,
+    String? activeProfileId,
     Duration timeout = const Duration(seconds: 10),
   }) async {
+    var effectiveSystemPrompt = systemPrompt;
+    if (activeProfileId != null && activeProfileId.trim().isNotEmpty) {
+      final dir = ProfileRegistry.buildSubservienceDirective(activeProfileId);
+      if (dir.isNotEmpty &&
+          !(effectiveSystemPrompt ?? '').contains('Diretriz de Autonomia')) {
+        effectiveSystemPrompt = (effectiveSystemPrompt ?? '').trim().isEmpty
+            ? dir
+            : '${effectiveSystemPrompt!.trim()}\n\n$dir';
+      }
+    }
     final providers = (await _store.load())
         .where((p) => p.enabled && p.hasUsableCredentials)
         .toList();
@@ -977,15 +990,21 @@ class AiFailover {
             candidateConfig,
             prompt,
             history,
-            systemPrompt,
+            effectiveSystemPrompt,
             effectiveTimeout,
             imageBase64: imageBase64,
           );
           _circuits.remove(key);
           sw.stop();
+          final sanitizedText = activeProfileId != null
+              ? ProfileRegistry.sanitizeForbiddenSubservience(
+                  parsed.text,
+                  profileId: activeProfileId,
+                )
+              : parsed.text;
           return AiReply(
             provider: label,
-            text: parsed.text,
+            text: sanitizedText,
             failedAttempts: failedAttempts,
             elapsedMs: sw.elapsedMilliseconds,
             promptTokens: parsed.usage.promptTokens,

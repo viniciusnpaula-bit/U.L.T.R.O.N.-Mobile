@@ -2,16 +2,16 @@ import 'package:flutter/material.dart';
 
 import '../../models/assistant_persona.dart';
 
-/// Tokens visuais do U.L.T.R.O.N. Mobile (AMOLED com destaque dinâmico por persona).
+/// Tokens visuais do sistema (Obsidian `#07090D` / `#252A30` / `#BFC7CE` com destaque dinâmico por núcleo).
 abstract final class UltronColors {
-  static const Color bg = Color(0xFF080808);
-  static const Color surface = Color(0xFF111114);
-  static const Color surfaceElevated = Color(0xFF18181D);
-  static const Color crimson = Color(0xFFF10D28);
-  static const Color crimsonDark = Color(0xFF2A0C12);
-  static const Color crimsonBorder = Color(0xFF4A1822);
-  static const Color border = Color(0xFF222228);
-  static const Color borderSubtle = Color(0xFF1A1A20);
+  static const Color bg = Color(0xFF07090D);
+  static const Color surface = Color(0xFF080A0F);
+  static const Color surfaceElevated = Color(0xFF252A30);
+  static const Color crimson = Color(0xFFD92332);
+  static const Color crimsonDark = Color(0xFF280B10);
+  static const Color crimsonBorder = Color(0xFF4D161F);
+  static const Color border = Color(0x26BFC7CE);
+  static const Color borderSubtle = Color(0x1ABFC7CE);
   static const Color textPrimary = Color(0xFFEEEEEE);
   static const Color textSecondary = Color(0xFF9A9AA3);
   static const Color textMuted = Color(0xFF686872);
@@ -232,16 +232,19 @@ class UltronSurfaceCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: padding,
-      decoration: BoxDecoration(
-        color: UltronColors.surface,
+    return Material(
+      color: UltronColors.surface,
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(
+        side: BorderSide(
           color: highlighted ? UltronColors.border : UltronColors.borderSubtle,
         ),
       ),
-      child: child,
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: padding,
+        child: child,
+      ),
     );
   }
 }

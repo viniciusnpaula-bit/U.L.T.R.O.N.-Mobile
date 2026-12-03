@@ -1,15 +1,14 @@
 # Núcleos de Personalidade — U.L.T.R.O.N. (Export Desktop)
 
-Pacote isolado e autossuficiente contendo **exclusivamente os 4 núcleos 3D das personalidades** do U.L.T.R.O.N. Mobile, sem dependências de STT, Obsidian ou serviços mobile.
+Pacote isolado e autossuficiente contendo **exclusivamente os 3 núcleos 3D das personalidades** do U.L.T.R.O.N. Mobile, sem dependências de STT, Obsidian ou serviços mobile.
 
-## Os 4 Núcleos Incluídos
+## Os 3 Núcleos Incluídos
 
 | ID | Nome | Cor Principal | Geometria 3D |
 | --- | --- | --- | --- |
 | `ultron` | **U.L.T.R.O.N.** | `#F10D28` (Vermelho Carmesim) | Icosaedro externo + esfera geodésica subdividida (42 vértices / 120 arestas) + anéis orbitais + feixe diagonal + shader GLSL |
 | `jarvis` | **J.A.R.V.I.S.** | `#2563EB` (Azul Cobalto) | Dodecaedro 3D (20 vértices / 30 arestas) + esfera lat/lon interna + 3 gimbals HUD segmentados + grade polar e nós de dados |
 | `visao` | **VISÃO** | `#F59E0B` (Amarelo Âmbar) | Cristal octaedro alongado da Joia da Mente (faces translúcidas ordenadas por profundidade) + dupla hélice + fragmentos + levitação e batimento |
-| `edith` | **E.D.I.T.H.** | `#14B8A6` (Verde-Água) | *Stella Octangula* (2 tetraedros em contrarrotação) + prisma hexagonal + radar com varredura + arcos *lock-on* + enxame de micro-drones |
 
 ---
 
@@ -21,7 +20,7 @@ Pacote isolado e autossuficiente contendo **exclusivamente os 4 núcleos 3D das 
 - `personality_cores.dart` — Extração autossuficiente em **Flutter/Dart** (`CoreOrb`, `CorePainter`, `CoreStarfieldBackdrop`, `PersonaCoreSpec`, `PersonaCoreId`), caso o Desktop também use Flutter.
 - `crimson_core.frag` — Shader **GLSL** original da singularidade carmesim do núcleo U.L.T.R.O.N.
 - `personas_cores.json` — Paletas, títulos, taglines, estilos e diretivas de prompt em JSON para consumo direto no backend Python/Node.
-- `preview.html` — Página de visualização local com seletor dos 4 núcleos, modo grade 4-em-1 e controle de energia.
+- `preview.html` — Página de visualização local com seletor dos 3 núcleos, modo grade 3-em-1 e controle de energia.
 
 ---
 
@@ -34,7 +33,7 @@ Pacote isolado e autossuficiente contendo **exclusivamente os 4 núcleos 3D das 
   import { mountPersonaCore } from './personality_cores.js';
 
   const core = mountPersonaCore(document.getElementById('core'), {
-    persona: 'ultron', // 'ultron' | 'jarvis' | 'visao' | 'edith'
+    persona: 'ultron', // 'ultron' | 'jarvis' | 'visao'
     energy: 0.25,      // 0.0 (idle) a 1.2 (falando/ativo)
     showStarfield: true,
   });
@@ -49,7 +48,7 @@ Pacote isolado e autossuficiente contendo **exclusivamente os 4 núcleos 3D das 
 ```tsx
 import { PersonaCore } from './PersonaCore';
 
-<PersonaCore persona="edith" energy={audioLevel} size={260} showStarfield />
+<PersonaCore persona="visao" energy={audioLevel} size={260} showStarfield />
 ```
 
 ### 3. Python (PyWebView / backend Desktop)

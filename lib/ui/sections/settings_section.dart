@@ -29,18 +29,33 @@ class SettingsSection extends StatelessWidget {
     required this.onOpenUpdates,
     required this.onOpenHelp,
     this.activePersona = AssistantPersona.ultron,
+    this.unlockedPersonas = const <AssistantPersona>[AssistantPersona.ultron],
     this.speechStyle = SpeechStyle.direto,
     this.onSelectPersona,
     this.onSelectSpeechStyle,
+    this.onReplaySynthesis,
+    this.onResetSynthesis,
     this.dynamicIslandEnabled = false,
     this.onToggleDynamicIsland,
     this.onConfigureDynamicIsland,
+    this.focusModeEnabled = false,
+    this.onToggleFocusMode,
+    this.onOpenGestureConfig,
+    this.quietHoursEnabled = false,
+    this.quietStartHour = 22,
+    this.quietEndHour = 7,
+    this.onToggleQuietHours,
+    this.onCycleQuietHours,
     this.selectedMicLabel = 'Automático (Padrão do Android)',
   });
 
   final bool isAudioOn;
   final bool nightFocusMode;
   final bool dynamicIslandEnabled;
+  final bool focusModeEnabled;
+  final bool quietHoursEnabled;
+  final int quietStartHour;
+  final int quietEndHour;
   final String selectedMicLabel;
   final VoiceProfile selectedVoiceProfile;
   final VadProfile vadProfile;
@@ -53,6 +68,10 @@ class SettingsSection extends StatelessWidget {
   final VoidCallback onToggleNightFocus;
   final VoidCallback? onToggleDynamicIsland;
   final VoidCallback? onConfigureDynamicIsland;
+  final VoidCallback? onToggleFocusMode;
+  final VoidCallback? onOpenGestureConfig;
+  final VoidCallback? onToggleQuietHours;
+  final VoidCallback? onCycleQuietHours;
   final ValueChanged<VadProfile> onSelectVadProfile;
   final ValueChanged<int> onSelectVadHangoverMs;
   final VoidCallback onOpenVoiceSelector;
@@ -61,9 +80,12 @@ class SettingsSection extends StatelessWidget {
   final VoidCallback onOpenUpdates;
   final VoidCallback onOpenHelp;
   final AssistantPersona activePersona;
+  final List<AssistantPersona> unlockedPersonas;
   final SpeechStyle speechStyle;
   final ValueChanged<WakeWordProfile>? onSelectPersona;
   final ValueChanged<SpeechStyle>? onSelectSpeechStyle;
+  final VoidCallback? onReplaySynthesis;
+  final VoidCallback? onResetSynthesis;
 
   @override
   Widget build(BuildContext context) {
@@ -86,47 +108,74 @@ class SettingsSection extends StatelessWidget {
           subtitle: 'Ativo: ${selectedVoiceProfile.label}',
           onTap: onOpenVoiceSelector,
         ),
-        if (onSelectPersona != null || onSelectSpeechStyle != null) ...[
+        if ((onSelectPersona != null && unlockedPersonas.length > 1) ||
+            onSelectSpeechStyle != null) ...[
           const SizedBox(height: 8),
           UltronSurfaceCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 8,
-                      height: 8,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: activePersona.accentColor,
+                if (onSelectPersona != null && unlockedPersonas.length > 1) ...[
+                  Row(
+                    children: [
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: activePersona.accentColor,
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    const Text(
-                      'Personalidade e tema visual',
-                      style: TextStyle(
-                        color: UltronColors.textPrimary,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
+                      const SizedBox(width: 8),
+                      const Text(
+                        'Personalidade e tema visual',
+                        style: TextStyle(
+                          color: UltronColors.textPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '${activePersona.tagline} · Tema: ${activePersona.themeName}',
-                  style: const TextStyle(
-                    color: UltronColors.textSecondary,
-                    fontSize: 12,
+                      const Spacer(),
+                      if (activePersona.wakeProfile == WakeWordProfile.visao &&
+                          onReplaySynthesis != null)
+                        IconButton(
+                          key: const Key('settings_replay_synthesis_btn'),
+                          tooltip: 'Rever Síntese',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: onReplaySynthesis,
+                          icon: const Icon(
+                            Icons.auto_awesome_rounded,
+                            size: 18,
+                            color: Color(0xFFF5A623),
+                          ),
+                        ),
+                      if (onResetSynthesis != null)
+                        IconButton(
+                          key: const Key('settings_reset_synthesis_btn'),
+                          tooltip: 'Resetar Protocolo Síntese',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: onResetSynthesis,
+                          icon: const Icon(
+                            Icons.restart_alt_rounded,
+                            size: 18,
+                            color: UltronColors.textSecondary,
+                          ),
+                        ),
+                    ],
                   ),
-                ),
-                if (onSelectPersona != null) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    '${activePersona.tagline} · Tema: ${activePersona.themeName}',
+                    style: const TextStyle(
+                      color: UltronColors.textSecondary,
+                      fontSize: 12,
+                    ),
+                  ),
                   const SizedBox(height: 10),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
-                    children: AssistantPersona.all.map((persona) {
+                    children: unlockedPersonas.map((persona) {
                       final selected =
                           activePersona.wakeProfile == persona.wakeProfile;
                       return ChoiceChip(
@@ -162,7 +211,8 @@ class SettingsSection extends StatelessWidget {
                   ),
                 ],
                 if (onSelectSpeechStyle != null) ...[
-                  const SizedBox(height: 12),
+                  if (onSelectPersona != null && unlockedPersonas.length > 1)
+                    const SizedBox(height: 12),
                   const Text(
                     'Jeito de responder',
                     style: TextStyle(
@@ -360,7 +410,7 @@ class SettingsSection extends StatelessWidget {
                     ),
                   ),
                   subtitle: const Text(
-                    'Pílula animada ao redor da câmera para voz, mídia, alertas e carga',
+                    'Pílula animada ao redor da câmera (oculta automaticamente em vídeos e tela cheia)',
                     style: TextStyle(
                       color: UltronColors.textSecondary,
                       fontSize: 12,
@@ -384,6 +434,88 @@ class SettingsSection extends StatelessWidget {
                     ),
                   ),
                 ],
+              ],
+              if (onToggleFocusMode != null) ...[
+                const Divider(height: 1, color: UltronColors.borderSubtle),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: focusModeEnabled,
+                  onChanged: (_) => onToggleFocusMode!(),
+                  activeThumbColor: accent,
+                  title: const Text(
+                    'Modo Foco (Minimalista + Shader)',
+                    style: TextStyle(
+                      color: UltronColors.textPrimary,
+                      fontSize: 14,
+                    ),
+                  ),
+                  subtitle: const Text(
+                    'Núcleo central 42%, grade fluida GLSL, Palco por gestos e dock inferior',
+                    style: TextStyle(
+                      color: UltronColors.textSecondary,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+                if (onOpenGestureConfig != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: onOpenGestureConfig,
+                        icon: Icon(
+                          Icons.touch_app_outlined,
+                          size: 17,
+                          color: accent,
+                        ),
+                        label: const Text('Configurar gestos do Modo Foco'),
+                      ),
+                    ),
+                  ),
+              ],
+              if (onToggleQuietHours != null) ...[
+                const Divider(height: 1, color: UltronColors.borderSubtle),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: quietHoursEnabled,
+                  onChanged: (_) => onToggleQuietHours!(),
+                  activeThumbColor: accent,
+                  title: const Text(
+                    'Horário silencioso automático',
+                    style: TextStyle(
+                      color: UltronColors.textPrimary,
+                      fontSize: 14,
+                    ),
+                  ),
+                  subtitle: Text(
+                    quietHoursEnabled
+                        ? 'Silencia TTS das ${quietStartHour.toString().padLeft(2, '0')}h às ${quietEndHour.toString().padLeft(2, '0')}h (sem fone)'
+                        : 'Desativado · toque para programar janela noturna',
+                    style: const TextStyle(
+                      color: UltronColors.textSecondary,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+                if (quietHoursEnabled && onCycleQuietHours != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: onCycleQuietHours,
+                        icon: Icon(
+                          Icons.bedtime_outlined,
+                          size: 17,
+                          color: accent,
+                        ),
+                        label: Text(
+                          'Alternar janela (${quietStartHour.toString().padLeft(2, '0')}h - ${quietEndHour.toString().padLeft(2, '0')}h)',
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             ],
           ),
